@@ -85,6 +85,17 @@ struct Type {
     bool isOptionalType() const { return isBasicType() && getName() == "Optional"; }
     bool isBuiltinType() const { return (isBasicType() && isBuiltinScalar(getName())) || isPointerType() || isNull() || isVoid(); }
     bool isImplicitlyCopyable() const;
+    // True when a value occupies exactly one machine word and hardware can
+    // read/write it atomically. Every scalar qualifies: integer, bool, char,
+    // float32/float64, raw pointer, regardless of category. Excluded:
+   // float80 (x87 extended precision, wider than a word), enums (atomic
+    // semantics undefined), aggregates (per-field atomicity is not whole-value).
+    bool isAtomicallyTransferable() const;
+
+    // True if this is the stdlib's `Atomic<T>` wrapper. Distinct from
+    // isAtomicallyTransferable(): `Atomic<T>` is the container, not a value
+    // that can itself be transferred atomically.
+    bool isAtomicType() const;
     bool needsDestruction() const;
     bool isConcreteArray() const;
     bool isSlice() const;

@@ -3542,11 +3542,24 @@ bool Typechecker::validateGenericConstraints(llvm::ArrayRef<GenericParamDecl> ge
             if (resolved.isFunctionType()) {
                 REPORT_ERROR(location, "type '" << genericArg << "' doesn't match function signature '" << resolved << "' for generic parameter '"
                                                 << genericParam.getName() << "' of '" << name << "'");
-            } else if (resolved.isBasicType()) {
+           } else if (resolved.isBasicType()) {
                 REPORT_ERROR(location, "type '" << genericArg << "' doesn't implement interface '" << resolved.getName() << "' for generic parameter '"
                                                 << genericParam.getName() << "' of '" << name << "'");
             }
         }
+    }
+    // Atomic<T> requires T to be atomically transferable: a scalar readable and
+    // writable in one indivisible machine-word access. Aggregates, enums, and
+    // float80 are excluded because no single instruction transfers them whole.
+    // This is a semantic constraint on a stdlib type, not an interface: cx rejects
+    // explicit ': Interface' lists on type declarations (see TypeDecl::isCopyable),
+    // so the check lives here alongside the other generic-argument validation.
+    if (name == "Atomic" && genericArgs.size() == 1 && genericArgs[0].isType()
+        && !genericArgs[0].getType().isUnresolvedType()
+        && !genericArgs[0].getType().isAtomicallyTransferable()) {
+        REPORT_ERROR(location, "'Atomic<T>' requires T to be atomically transferable; '"
+            << genericArgs[0] << "' is not (aggregates, enums, and float80 are excluded)");
+        valid = false;
     }
     return valid;
 }

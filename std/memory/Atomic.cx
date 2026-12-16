@@ -1,0 +1,32 @@
+/// A value that can be read and written atomically.
+///
+/// `T` must be atomically transferable: a scalar that fits in one machine word
+/// (integer, bool, char, float32/float64, C float/double, pointer). Aggregates,
+/// enums, and float80 are rejected because they cannot be read or written in a
+/// single indivisible step.
+///
+/// NOTE: This first version stores and loads without atomic instructions. Real
+/// atomic semantics (ordering, read-modify-write) land in a follow-up once the
+/// type plumbing is proven.
+struct Atomic<T> {
+    private T value;
+
+    /// Constructs an atomic holding `initial`.
+    Atomic(T initial) {
+        this.value = initial;
+    }
+    
+    /// Atomics are shared by reference, never copied: two copies could diverge.
+    /// The empty destructor is deliberate — it is what makes this type move-only.
+    ~Atomic() {}
+
+    /// Returns the current value.
+    T load() {
+        return value;
+    }
+
+    /// Replaces the current value.
+    void store(T newValue) {
+        this.value = newValue;
+    }
+}

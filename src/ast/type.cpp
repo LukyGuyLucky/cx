@@ -564,6 +564,15 @@ bool Type::isInteger() const {
     return llvm::is_contained(signedInts, getName()) || llvm::is_contained(unsignedInts, getName());
 }
 
+bool Type::isAtomicallyTransferable() const {
+    return isInteger() || isBool() || isChar() || isFloat32() || isFloat64()
+        || isCFloat() || isCDouble() || isPointerType();
+}
+
+bool Type::isAtomicType() const {
+    return isBasicType() && getName() == "Atomic" && getGenericArgs().size() == 1;
+}
+
 bool Type::isSigned() const {
     ASSERT(isInteger());
     return llvm::is_contained(signedInts, getName());
