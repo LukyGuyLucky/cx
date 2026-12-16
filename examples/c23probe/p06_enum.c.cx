@@ -1,5 +1,0 @@
-import "p06_enum.c.h";
-
-void main() {
-    println(int(Status.ST_BUSY));
-}

@@ -5,9 +5,8 @@
 /// enums, and float80 are rejected because they cannot be read or written in a
 /// single indivisible step.
 ///
-/// NOTE: This first version stores and loads without atomic instructions. Real
-/// atomic semantics (ordering, read-modify-write) land in a follow-up once the
-/// type plumbing is proven.
+/// Every access is sequentially consistent. Memory ordering is not exposed as a
+/// parameter yet.
 struct Atomic<T> {
     private T value;
 
@@ -15,9 +14,9 @@ struct Atomic<T> {
     Atomic(T initial) {
         this.value = initial;
     }
-    
+
     /// Atomics are shared by reference, never copied: two copies could diverge.
-    /// The empty destructor is deliberate — it is what makes this type move-only.
+    /// The empty destructor is deliberate - it is what makes this type move-only.
     ~Atomic() {}
 
     /// Returns the current value.
@@ -28,5 +27,71 @@ struct Atomic<T> {
     /// Replaces the current value.
     void store(T newValue) {
         this.value = newValue;
+    }
+
+    /// Atomically compares the stored value with `*expected`. On match, writes
+    /// `desired` and returns true. Otherwise writes the observed value into
+    /// `*expected` and returns false.
+    ///
+    /// WARNING: the body below is a non-atomic stand-in and is NEVER EXECUTED.
+    /// The backend recognises calls to this method and emits a single `cmpxchg`
+    /// in their place. The body exists only so this function has valid IR when
+    /// compiled on its own. If the backend ever stops intercepting, this becomes
+    /// a silent correctness bug under concurrency, not a compile error.
+    bool compare_exchange(T* expected, T desired) {
+        if (value == *expected) {
+            value = desired;
+            return true;
+        }
+        *expected = value;
+        return false;
+    }
+
+    /// Atomically replaces the value and returns the previous one.
+    T exchange(T desired) {
+        T expected = load();
+        while (!compare_exchange(&expected, desired)) {}
+        return expected;
+    }
+
+    /// Atomically adds `delta` and returns the previous value.
+    /// Integer and pointer types only. Floating point addition is not
+    /// associative, so the retry loop may spin indefinitely under contention.
+    T fetch_add(T delta) {
+        T expected = load();
+        while (!compare_exchange(&expected, expected + delta)) {}
+        return expected;
+    }
+
+    /// Atomically subtracts `delta` and returns the previous value.
+    /// Integer and pointer types only.
+    T fetch_sub(T delta) {
+        T expected = load();
+        while (!compare_exchange(&expected, expected - delta)) {}
+        return expected;
+    }
+
+    /// Atomically ANDs `mask` into the value and returns the previous value.
+    /// Integer types only.
+    T fetch_and(T mask) {
+        T expected = load();
+        while (!compare_exchange(&expected, expected & mask)) {}
+        return expected;
+    }
+
+    /// Atomically ORs `mask` into the value and returns the previous value.
+    /// Integer types only.
+    T fetch_or(T mask) {
+        T expected = load();
+        while (!compare_exchange(&expected, expected | mask)) {}
+        return expected;
+    }
+
+    /// Atomically XORs `mask` into the value and returns the previous value.
+    /// Integer types only.
+    T fetch_xor(T mask) {
+        T expected = load();
+        while (!compare_exchange(&expected, expected ^ mask)) {}
+        return expected;
     }
 }

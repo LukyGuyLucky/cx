@@ -1,5 +1,0 @@
-import "mycrt2.h";
-
-void main() {
-    puts("puts works");
-}

@@ -1,5 +1,0 @@
-import "p11_char8.h";
-
-void main() {
-    println(U8S);
-}

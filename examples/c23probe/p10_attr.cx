@@ -1,5 +1,0 @@
-import "p10_attr.h";
-
-void main() {
-    println("p10 imported");
-}

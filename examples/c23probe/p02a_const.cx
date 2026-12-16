@@ -1,9 +1,0 @@
-import "p02_macros.h";
-
-void main() {
-    println(ANSWER);
-    println(PI);
-    println(GREETING);
-    println(ALIAS);
-    println(EXPR_CONST);
-}

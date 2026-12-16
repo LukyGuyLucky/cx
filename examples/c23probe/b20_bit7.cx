@@ -1,6 +1,0 @@
-import "mycrt6.h";
-
-void main() {
-    var bits = Bits(a = 7, b = 0, c = 5);
-    println(bits.a);
-}

@@ -1,5 +1,0 @@
-import "mycrt.h";
-
-void main() {
-    println(atoi("42") + 1);
-}

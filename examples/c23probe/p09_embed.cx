@@ -1,5 +1,0 @@
-import "p09_embed.h";
-
-void main() {
-    println(int(blob[0]));
-}

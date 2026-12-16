@@ -1,6 +1,0 @@
-import "mycrt7.h";
-
-void main() {
-    println(HAS_STDCVER);
-    println(VER_IS);
-}

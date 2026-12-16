@@ -1,5 +1,0 @@
-import "stdlib.h";
-
-void main() {
-    println(__STDC_VERSION__);
-}

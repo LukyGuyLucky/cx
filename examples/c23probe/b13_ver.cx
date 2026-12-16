@@ -1,5 +1,0 @@
-import "mycrt4.h";
-
-void main() {
-    println(IS_C23);
-}

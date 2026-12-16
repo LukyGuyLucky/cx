@@ -1,6 +1,0 @@
-import "p01_types.h";
-
-void main() {
-    var p = Point(x = 3, y = 4);
-    println(p.x + p.y);
-}

@@ -1,6 +1,0 @@
-import "stdio.h";
-
-void main() {
-    fputs("this goes to stderr\n", stderr);
-    println("done");
-}

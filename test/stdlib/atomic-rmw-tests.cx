@@ -1,0 +1,79 @@
+﻿// RUN: %cx --print-llvm %s 2>&1 | %FileCheck %s --check-prefix=IR
+// RUN: %cx run %s | %FileCheck %s --check-prefix=OUT
+
+int main() {
+    var a = Atomic<int32>(10);
+    var expected = 10;
+    print(a.compare_exchange(&expected, 20) ? 1 : 0);
+    print(' ');
+    print(a.load());
+    print(' ');
+    print(expected);
+    print('\n');
+
+    var b = Atomic<int32>(10);
+    var stale = 99;
+    print(b.compare_exchange(&stale, 30) ? 1 : 0);
+    print(' ');
+    print(b.load());
+    print(' ');
+    print(stale);
+    print('\n');
+
+    var c = Atomic<bool>(false);
+    var eb = false;
+    print(c.compare_exchange(&eb, true) ? 1 : 0);
+    print(' ');
+    print(c.load() ? 1 : 0);
+    print('\n');
+
+    var d = Atomic<int32>(10);
+    print(d.fetch_add(5));
+    print(' ');
+    print(d.load());
+    print('\n');
+    print(d.fetch_sub(3));
+    print(' ');
+    print(d.load());
+    print('\n');
+    print(d.exchange(100));
+    print(' ');
+    print(d.load());
+    print('\n');
+
+    var e = Atomic<int32>(12);
+    print(e.fetch_or(3));
+    print(' ');
+    print(e.load());
+    print('\n');
+    print(e.fetch_and(10));
+    print(' ');
+    print(e.load());
+    print('\n');
+    print(e.fetch_xor(15));
+    print(' ');
+    print(e.load());
+    print('\n');
+
+    return 0;
+}
+
+// IR: cmpxchg ptr {{[^,]+}}, i32 {{[^,]+}}, i32 20 seq_cst
+// IR: cmpxchg ptr {{[^,]+}}, i32 {{[^,]+}}, i32 30 seq_cst
+// IR: cmpxchg ptr {{[^,]+}}, i8 {{[^,]+}}, i8 1 seq_cst
+// IR: atomicrmw add ptr {{[^,]+}}, i32 5 seq_cst
+// IR: atomicrmw sub ptr {{[^,]+}}, i32 3 seq_cst
+// IR: atomicrmw xchg ptr {{[^,]+}}, i32 100 seq_cst
+// IR: atomicrmw or ptr {{[^,]+}}, i32 3 seq_cst
+// IR: atomicrmw and ptr {{[^,]+}}, i32 10 seq_cst
+// IR: atomicrmw xor ptr {{[^,]+}}, i32 15 seq_cst
+
+// OUT: 1 20 10
+// OUT-NEXT: 0 10 10
+// OUT-NEXT: 1 1
+// OUT-NEXT: 10 15
+// OUT-NEXT: 15 12
+// OUT-NEXT: 12 100
+// OUT-NEXT: 12 15
+// OUT-NEXT: 15 10
+// OUT-NEXT: 10 5

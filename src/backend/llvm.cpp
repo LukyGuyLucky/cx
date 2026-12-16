@@ -755,6 +755,13 @@ bool isAtomicFieldAccess(llvm::Value* pointer) {
     auto* structType = llvm::dyn_cast<llvm::StructType>(gep->getSourceElementType());
     return structType && structType->hasName() && structType->getName().starts_with("Atomic<");
 }
+
+// LLVM requires atomic memory accesses to be byte-sized, but `bool` lowers to
+// i1. Widen the access to i8 and convert around it, matching how Clang lowers
+// atomic<bool>. Returns the type the atomic instruction actually operates on.
+llvm::Type* getAtomicAccessType(llvm::Type* type) {
+    return type->isIntegerTy(1) ? llvm::Type::getInt8Ty(type->getContext()) : type;
+}
 } // namespace
 
 llvm::Value* LLVMGenerator::codegenLoad(const LoadInst* inst) {
@@ -769,16 +776,12 @@ llvm::Value* LLVMGenerator::codegenLoad(const LoadInst* inst) {
     }
     auto* pointer = getValue(inst->value);
     if (isAtomicFieldAccess(pointer)) {
-        // LLVM requires atomic accesses to be byte-sized, but `bool` lowers to
-        // i1. Widen the access to i8 and truncate the result back, matching how
-        // Clang lowers atomic<bool>.
-        if (llvmType->isIntegerTy(1)) {
-            auto* wide = builder.CreateLoad(builder.getInt8Ty(), pointer, inst->name);
-            wide->setAtomic(llvm::AtomicOrdering::SequentiallyConsistent);
-            return builder.CreateTrunc(wide, llvmType, inst->name);
-        }
-        auto* load = builder.CreateLoad(llvmType, pointer, inst->name);
+        auto* accessType = getAtomicAccessType(llvmType);
+        auto* load = builder.CreateLoad(accessType, pointer, inst->name);
         load->setAtomic(llvm::AtomicOrdering::SequentiallyConsistent);
+        if (accessType != llvmType) {
+            return builder.CreateTrunc(load, llvmType, inst->name);
+        }
         return load;
     }
     return builder.CreateLoad(llvmType, pointer, inst->name);
@@ -797,14 +800,12 @@ llvm::Value* LLVMGenerator::codegenStore(const StoreInst* inst) {
         return storeConstantOrMemcpy(pointer, value, valueLLVMType);
     }
     if (isAtomicFieldAccess(pointer)) {
-        // Same byte-sized constraint as codegenLoad: zero-extend i1 to i8.
-        if (valueLLVMType->isIntegerTy(1)) {
-            auto* wide = builder.CreateZExt(value, builder.getInt8Ty());
-            auto* store = builder.CreateStore(wide, pointer);
-            store->setAtomic(llvm::AtomicOrdering::SequentiallyConsistent);
-            return store;
+        auto* accessType = getAtomicAccessType(valueLLVMType);
+        auto* stored = value;
+        if (accessType != valueLLVMType) {
+            stored = builder.CreateZExt(value, accessType);
         }
-        auto* store = builder.CreateStore(value, pointer);
+        auto* store = builder.CreateStore(stored, pointer);
         store->setAtomic(llvm::AtomicOrdering::SequentiallyConsistent);
         return store;
     }
@@ -862,6 +863,83 @@ llvm::Value* LLVMGenerator::codegenExtract(const ExtractInst* inst) {
     return builder.CreateExtractValue(aggregate, inst->index, inst->name);
 }
 
+llvm::Value* LLVMGenerator::codegenAtomicCompareExchange(const CallInst* inst) {
+    // Intercepted call shape: compare_exchange(context, this, expected, desired).
+    // args[0] is the hidden context that codegenCall forwards verbatim, so the
+    // three real operands start at index 1. The body in std is a non-atomic
+    // stand-in and is never executed.
+    ASSERT(inst->args.size() == 4);
+    auto* self = getValue(inst->args[1]);
+    auto* expectedPtr = getValue(inst->args[2]);
+    auto desired = getValue(inst->args[3]);
+
+    auto* valueType = getLLVMType(inst->args[3]->getType());
+    auto* accessType = getAtomicAccessType(valueType);
+
+    // cmpxchg only accepts integers and pointers. Floats compare by bit pattern,
+    // which is what C++'s atomic<float> does too.
+    bool isFloat = valueType->isFloatingPointTy();
+    auto* compareType = isFloat
+        ? llvm::Type::getIntNTy(ctx, valueType->getScalarSizeInBits())
+        : accessType;
+
+    auto* expected = builder.CreateLoad(compareType, expectedPtr, "expected");
+    auto* desiredBits = desired;
+    if (isFloat) {
+        desiredBits = builder.CreateBitCast(desired, compareType, "desired.bits");
+    } else if (valueType->isIntegerTy(1)) {
+        desiredBits = builder.CreateZExt(desired, accessType, "desired.wide");
+    }
+
+    // `Atomic<T>` holds exactly one field at offset 0, so the receiver pointer
+    // doubles as the field address. Add a struct GEP here if the type grows.
+    auto* pair = builder.CreateAtomicCmpXchg(
+        self, expected, desiredBits, llvm::MaybeAlign(),
+        llvm::AtomicOrdering::SequentiallyConsistent,
+        llvm::AtomicOrdering::SequentiallyConsistent);
+    auto* old = builder.CreateExtractValue(pair, 0, "old");
+    auto* ok = builder.CreateExtractValue(pair, 1, "ok");
+
+    // Write the observed value back. On success `old` equals what the caller
+    // passed in, so storing unconditionally is equivalent and branch-free.
+    auto* oldValue = old;
+    if (isFloat) {
+        oldValue = builder.CreateBitCast(old, valueType, "old.float");
+    } else if (valueType->isIntegerTy(1)) {
+        oldValue = builder.CreateTrunc(old, valueType, "old.narrow");
+    }
+    builder.CreateStore(oldValue, expectedPtr);
+
+    return ok;
+}
+
+llvm::Value* LLVMGenerator::codegenAtomicRMW(const CallInst* inst, llvm::AtomicRMWInst::BinOp op) {
+    // Intercepted call shape: fetch_*(context, this, operand). The CAS loop in
+    // std is correct once compare_exchange is a real cmpxchg, but a single
+    // atomicrmw avoids the retry entirely.
+    ASSERT(inst->args.size() == 3);
+    auto* self = getValue(inst->args[1]);
+    auto operand = getValue(inst->args[2]);
+
+    auto* valueType = getLLVMType(inst->args[2]->getType());
+    auto* accessType = getAtomicAccessType(valueType);
+
+    // Same i1 widening as the load/store path: atomicrmw needs byte-sized
+    // operands. And/or/xor stay closed over {0,1}, so widening is exact.
+    auto* operandBits = operand;
+    if (valueType->isIntegerTy(1)) {
+        operandBits = builder.CreateZExt(operand, accessType, "operand.wide");
+    }
+
+    auto* old = builder.CreateAtomicRMW(op, self, operandBits, llvm::MaybeAlign(),
+                                        llvm::AtomicOrdering::SequentiallyConsistent);
+
+    if (valueType->isIntegerTy(1)) {
+        return builder.CreateTrunc(old, valueType, "old.narrow");
+    }
+    return old;
+}
+
 llvm::Value* LLVMGenerator::codegenCall(const CallInst* inst) {
     // Calls carry their source location so stack traces attribute frames.
     // The guard restores any enclosing location afterwards for correct nesting.
@@ -881,7 +959,34 @@ llvm::Value* LLVMGenerator::codegenCall(const CallInst* inst) {
     if (cxFunctionType->isPointerType()) cxFunctionType = cxFunctionType->getPointee();
     ASSERT(cxFunctionType->isFunctionType());
     auto* callee = llvm::dyn_cast<Function>(inst->function);
-
+    
+    // Atomic<T> read-modify-write must be a single instruction, so it cannot be
+    // expressed in the method body. Replace the whole call with a cmpxchg here.
+    // The mangled-name check keeps a user-defined `compare_exchange` on some
+    // other type from being hijacked; `6AtomicI` is the mangling of `Atomic<`.
+    // Atomic<T> read-modify-write must be a single instruction, so it cannot be
+    // expressed in the method body. Replace the whole call here. The mangled
+    // prefix check keeps a user-defined method of the same name on some other
+    // type from being hijacked; `6AtomicI` is the mangling of `Atomic<`.
+    if (callee && callee->mangledName.find("6AtomicI") != std::string::npos) {
+        if (callee->name == "compare_exchange") {
+            return codegenAtomicCompareExchange(inst);
+        }
+        static const std::pair<llvm::StringRef, llvm::AtomicRMWInst::BinOp> rmwOps[] = {
+            {"exchange", llvm::AtomicRMWInst::Xchg},
+            {"fetch_add", llvm::AtomicRMWInst::Add},
+            {"fetch_sub", llvm::AtomicRMWInst::Sub},
+            {"fetch_and", llvm::AtomicRMWInst::And},
+            {"fetch_or", llvm::AtomicRMWInst::Or},
+            {"fetch_xor", llvm::AtomicRMWInst::Xor},
+        };
+        for (const auto& [name, op] : rmwOps) {
+            if (callee->name == name) {
+                return codegenAtomicRMW(inst, op);
+            }
+        }
+    }
+    
     bool isSret;
     auto* llvmFunctionType = llvm::cast<llvm::FunctionType>(getLLVMType(cxFunctionType, &isSret, callee && callee->declaredExternC));
     auto paramTypes = cxFunctionType->getParamTypes();

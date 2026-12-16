@@ -1,5 +1,0 @@
-import "mycrt10.h";
-
-void main() {
-    println(22);
-}

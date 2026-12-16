@@ -1,5 +1,0 @@
-import "myapi.h";
-
-void main() {
-    println(MAX(1, 2));
-}

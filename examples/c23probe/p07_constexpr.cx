@@ -1,6 +1,0 @@
-import "p07_constexpr.h";
-
-void main() {
-    println(SQUARED);
-    println(COMPUTED);
-}

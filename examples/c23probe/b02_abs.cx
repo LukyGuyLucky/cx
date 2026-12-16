@@ -1,5 +1,0 @@
-import "mycrt.h";
-
-void main() {
-    println(abs(-5));
-}

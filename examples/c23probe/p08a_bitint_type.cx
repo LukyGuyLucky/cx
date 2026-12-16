@@ -1,5 +1,0 @@
-import "p08a_bitint_type.h";
-
-void main() {
-    println("p08a imported");
-}

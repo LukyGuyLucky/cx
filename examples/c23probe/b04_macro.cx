@@ -1,5 +1,0 @@
-import "myapi.h";
-
-void main() {
-    println(ANSWER);
-}

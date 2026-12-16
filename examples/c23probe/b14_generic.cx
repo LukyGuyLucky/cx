@@ -1,5 +1,0 @@
-import "mycrt5.h";
-
-void main() {
-    println(TYPENAME(1));
-}

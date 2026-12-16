@@ -30,6 +30,8 @@ struct LLVMGenerator {
     llvm::Value* codegenInsert(const InsertInst* inst);
     llvm::Value* codegenExtract(const ExtractInst* inst);
     llvm::Value* codegenCall(const CallInst* inst);
+    llvm::Value* codegenAtomicRMW(const CallInst* inst, llvm::AtomicRMWInst::BinOp op);
+    llvm::Value* codegenAtomicCompareExchange(const CallInst* inst);
     llvm::Value* codegenBinary(const BinaryInst* inst);
     llvm::Value* codegenCheckedArith(const CheckedArithInst* inst);
     llvm::Value* codegenArithOverflow(const ArithOverflowInst* inst);
