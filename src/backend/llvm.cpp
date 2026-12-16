@@ -768,11 +768,20 @@ llvm::Value* LLVMGenerator::codegenLoad(const LoadInst* inst) {
         return dest;
     }
     auto* pointer = getValue(inst->value);
-    auto* load = builder.CreateLoad(llvmType, pointer, inst->name);
     if (isAtomicFieldAccess(pointer)) {
+        // LLVM requires atomic accesses to be byte-sized, but `bool` lowers to
+        // i1. Widen the access to i8 and truncate the result back, matching how
+        // Clang lowers atomic<bool>.
+        if (llvmType->isIntegerTy(1)) {
+            auto* wide = builder.CreateLoad(builder.getInt8Ty(), pointer, inst->name);
+            wide->setAtomic(llvm::AtomicOrdering::SequentiallyConsistent);
+            return builder.CreateTrunc(wide, llvmType, inst->name);
+        }
+        auto* load = builder.CreateLoad(llvmType, pointer, inst->name);
         load->setAtomic(llvm::AtomicOrdering::SequentiallyConsistent);
+        return load;
     }
-    return load;
+    return builder.CreateLoad(llvmType, pointer, inst->name);
 }
 
 llvm::Value* LLVMGenerator::codegenStore(const StoreInst* inst) {
@@ -787,11 +796,19 @@ llvm::Value* LLVMGenerator::codegenStore(const StoreInst* inst) {
         // expand into scalar operations during codegen.
         return storeConstantOrMemcpy(pointer, value, valueLLVMType);
     }
-    auto* store = builder.CreateStore(value, pointer);
     if (isAtomicFieldAccess(pointer)) {
+        // Same byte-sized constraint as codegenLoad: zero-extend i1 to i8.
+        if (valueLLVMType->isIntegerTy(1)) {
+            auto* wide = builder.CreateZExt(value, builder.getInt8Ty());
+            auto* store = builder.CreateStore(wide, pointer);
+            store->setAtomic(llvm::AtomicOrdering::SequentiallyConsistent);
+            return store;
+        }
+        auto* store = builder.CreateStore(value, pointer);
         store->setAtomic(llvm::AtomicOrdering::SequentiallyConsistent);
+        return store;
     }
-    return store;
+    return builder.CreateStore(value, pointer);
 }
 
 llvm::Value* LLVMGenerator::codegenInsert(const InsertInst* inst) {
