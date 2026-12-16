@@ -1,6 +1,0 @@
-struct P { int x; }
-P make() { return P(x = 1); }
-void main() {
-    P& r = make();
-    println(r.x);
-}
