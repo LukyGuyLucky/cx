@@ -1,0 +1,8 @@
+import "mycrt3.h";
+
+void main() {
+    println(VAL_IFDEF);
+    println(IFDEF_TAKEN);
+    println(VAL_IF);
+    println(IF_TAKEN);
+}

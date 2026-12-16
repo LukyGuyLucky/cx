@@ -1,0 +1,16 @@
+struct Point { int x; int y; }
+
+int readByRef(Point& p) {
+    return p.x + p.y;
+}
+
+void mutateByRef(Point& p, int v) {
+    p.x = v;
+}
+
+void main() {
+    Point pt = Point(x = 1, y = 2);
+    int a = readByRef(pt);
+    mutateByRef(pt, 10);
+    int b = readByRef(pt);
+}

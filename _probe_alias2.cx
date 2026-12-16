@@ -1,0 +1,29 @@
+struct Point { int x; int y; }
+Point g = Point(x = 1, y = 2);
+
+// F2: ????????????? g?????????
+Point& first(Point& a, Point& b) { return a; }
+Point& safeButMaybeFlagged() {
+    Point local = Point(x = 9, y = 9);
+    return first(g, local);
+}
+
+// I: ????????????? "borrows cannot be rebound"?
+void rebindTest() {
+    Point a = Point(x = 1, y = 1);
+    Point b = Point(x = 2, y = 2);
+    Point& r = a;
+    r = b;
+}
+
+// J: ??????????Rust ????cx ???
+void mutateWhileBorrowed() {
+    Point p = Point(x = 1, y = 1);
+    Point& r = p;
+    p.x = 999;
+    println(r.x);
+}
+
+void main() {
+    mutateWhileBorrowed();
+}

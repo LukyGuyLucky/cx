@@ -1,0 +1,5 @@
+import "tgmath.h";
+
+void main() {
+    println(sqrt(4.0));
+}

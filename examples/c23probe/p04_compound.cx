@@ -1,0 +1,6 @@
+import "p04_compound.h";
+
+void main() {
+    var w = WHITE;
+    println(int(w.r));
+}

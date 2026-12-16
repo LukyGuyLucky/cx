@@ -1,0 +1,6 @@
+import "string.h";
+
+void main() {
+    var s = "hello";
+    println(strlen(s));
+}

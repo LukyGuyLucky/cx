@@ -1,0 +1,5 @@
+import "mycrt9.h";
+
+void main() {
+    println(11);
+}

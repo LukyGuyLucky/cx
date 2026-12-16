@@ -1,0 +1,8 @@
+struct P { int x; }
+void main() {
+    var p = P(x = 1);
+    P& a = p;
+    P& b = p;
+    a.x = 9;
+    println(b.x);
+}

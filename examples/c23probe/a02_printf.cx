@@ -1,0 +1,5 @@
+import "stdio.h";
+
+void main() {
+    printf("printf works %d\n", 7);
+}

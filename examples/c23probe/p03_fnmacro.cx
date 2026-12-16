@@ -1,0 +1,5 @@
+import "p03_fnmacro.h";
+
+void main() {
+    println(MAX(1, 2));
+}

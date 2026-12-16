@@ -1,0 +1,5 @@
+import "p08b_bitint_lit.h";
+
+void main() {
+    println(BIGLIT);
+}

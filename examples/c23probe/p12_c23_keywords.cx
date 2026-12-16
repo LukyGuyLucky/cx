@@ -1,0 +1,5 @@
+import "p12_c23_keywords.h";
+
+void main() {
+    println("p12 imported");
+}

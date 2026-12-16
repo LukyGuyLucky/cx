@@ -1,0 +1,5 @@
+import "mycrt2.h";
+
+void main() {
+    println(strlen("hello"));
+}

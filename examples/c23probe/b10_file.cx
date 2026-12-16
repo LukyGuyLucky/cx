@@ -1,0 +1,8 @@
+import "stdio.h";
+
+void main() {
+    var f = fopen("b10_out.txt", "w");
+    fputs("hello from cx\n", f);
+    fclose(f);
+    println("wrote b10_out.txt");
+}

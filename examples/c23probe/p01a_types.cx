@@ -1,0 +1,7 @@
+import "p01_types.h";
+
+void main() {
+    myint v = 7;
+    println(v);
+    println(int(Color.GREEN));
+}

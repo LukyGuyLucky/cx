@@ -1,0 +1,5 @@
+import "p02_macros.h";
+
+void main() {
+    println(LETTER);
+}

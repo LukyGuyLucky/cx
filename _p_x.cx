@@ -1,0 +1,8 @@
+struct P { int x; }
+void clobber(P& q) { q.x = 42; }        // ??????
+void main() {
+    var p = P(x = 1);
+    P& r = p;
+    clobber(p);
+    println(r.x);
+}

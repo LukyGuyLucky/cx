@@ -1,0 +1,6 @@
+import "windows.h";
+
+void main() {
+    println("windows.h imported ok");
+    println(GetTickCount() > 0);
+}
