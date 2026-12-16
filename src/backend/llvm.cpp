@@ -744,6 +744,19 @@ llvm::Value* LLVMGenerator::codegenSwitch(const SwitchInst* inst) {
     return switchInst;
 }
 
+namespace {
+// True when `pointer` is the address of an `Atomic<T>` wrapper's payload,
+// i.e. the result of a GEP rooted at an `Atomic<T>*`. The wrapper's field is
+// private and only reachable that way, so this picks out exactly the accesses
+// that need atomic lowering.
+bool isAtomicFieldAccess(llvm::Value* pointer) {
+    auto* gep = llvm::dyn_cast<llvm::GetElementPtrInst>(pointer);
+    if (!gep) return false;
+    auto* structType = llvm::dyn_cast<llvm::StructType>(gep->getSourceElementType());
+    return structType && structType->hasName() && structType->getName().starts_with("Atomic<");
+}
+} // namespace
+
 llvm::Value* LLVMGenerator::codegenLoad(const LoadInst* inst) {
     auto llvmType = getLLVMType(inst->getType());
     if (shouldPassIndirectly(llvmType)) {
@@ -754,7 +767,12 @@ llvm::Value* LLVMGenerator::codegenLoad(const LoadInst* inst) {
         emitMemcpy(dest, getValue(inst->value), llvmType);
         return dest;
     }
-    return builder.CreateLoad(llvmType, getValue(inst->value), inst->name);
+    auto* pointer = getValue(inst->value);
+    auto* load = builder.CreateLoad(llvmType, pointer, inst->name);
+    if (isAtomicFieldAccess(pointer)) {
+        load->setAtomic(llvm::AtomicOrdering::SequentiallyConsistent);
+    }
+    return load;
 }
 
 llvm::Value* LLVMGenerator::codegenStore(const StoreInst* inst) {
@@ -769,7 +787,11 @@ llvm::Value* LLVMGenerator::codegenStore(const StoreInst* inst) {
         // expand into scalar operations during codegen.
         return storeConstantOrMemcpy(pointer, value, valueLLVMType);
     }
-    return builder.CreateStore(value, pointer);
+    auto* store = builder.CreateStore(value, pointer);
+    if (isAtomicFieldAccess(pointer)) {
+        store->setAtomic(llvm::AtomicOrdering::SequentiallyConsistent);
+    }
+    return store;
 }
 
 llvm::Value* LLVMGenerator::codegenInsert(const InsertInst* inst) {
