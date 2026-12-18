@@ -21,6 +21,7 @@
 #include <clang/Frontend/CompilerInstance.h>
 #include <clang/Frontend/TextDiagnosticPrinter.h>
 #include <clang/Lex/HeaderSearch.h>
+#include <clang/Lex/Lexer.h>
 #include <clang/Lex/LiteralSupport.h>
 #include <clang/Lex/Preprocessor.h>
 #include <clang/Lex/PreprocessorOptions.h>
@@ -1607,7 +1608,120 @@ struct ErrorIgnoringTextDiagPrinter final : clang::TextDiagnosticPrinter {
         TextDiagnosticPrinter::HandleDiagnostic(level, info);
     }
 
-    clang::SourceManager* srcManager;
+clang::SourceManager* srcManager;
+};
+
+// Adds the header search paths and predefined macros that both the real import
+// and the parse-time macro collector must see. Keeping them in one place stops
+// the two from resolving a header differently.
+static void configureHeaderSearch(clang::CompilerInstance& ci, llvm::StringRef importerPath, const CompileOptions& options, bool cxxMode) {
+    llvm::SmallString<256> importerDirectory;
+    fs::real_path(importerPath, importerDirectory);
+    ci.getHeaderSearchOpts().AddPath(path::parent_path(importerDirectory), clang::frontend::Quoted, false, true);
+
+    auto addSystemPath = [&](llvm::StringRef includePath) {
+        ci.getHeaderSearchOpts().AddPath(includePath, clang::frontend::System, false, true);
+        ci.getHeaderSearchOpts().AddPath(includePath, clang::frontend::System, false, false);
+    };
+    // The importer intentionally searches the full import paths (including
+    // project directories), while hasInclude() only tests toolchain and
+    // library headers, so a project-local header imports but fails the check.
+    for (llvm::StringRef includePath : llvm::concat<const std::string>(options.importSearchPaths, getCCompilerSearchPaths()))
+        addSystemPath(includePath);
+    if (cxxMode)
+        for (llvm::StringRef includePath : getCxxCompilerSearchPaths())
+            addSystemPath(includePath);
+    for (llvm::StringRef frameworkPath : options.frameworkSearchPaths) {
+        ci.getHeaderSearchOpts().AddPath(frameworkPath, clang::frontend::System, true, true);
+        ci.getHeaderSearchOpts().AddPath(frameworkPath, clang::frontend::System, true, false);
+    }
+    for (llvm::StringRef define : options.defines) {
+        ci.getPreprocessorOpts().addMacroDef(define);
+    }
+}
+
+// Creates a CompilerInstance configured identically for the real import and the
+// parse-time macro collector: same flags, target, search paths and preprocessor.
+static std::unique_ptr<clang::CompilerInstance> createHeaderCompilerInstance(llvm::StringRef importerPath, const CompileOptions& options, bool cxxMode) {
+    auto ci = std::make_unique<clang::CompilerInstance>();
+    clang::DiagnosticOptions diagOpts;
+    auto* diagClient = new ErrorIgnoringTextDiagPrinter(llvm::errs(), diagOpts);
+    ci->createDiagnostics(diagClient);
+
+    auto args = map(options.cflags, [](auto& cflag) { return cflag.c_str(); });
+    args.push_back("-fgnuc-version=4.2.1"); // Enable compatibility with GCC macros in imported headers.
+#ifdef _WIN32
+    args.push_back("-fms-extensions"); // Needed to parse MSVC system headers.
+#endif
+    if (cxxMode) {
+        args.push_back("-x");
+        args.push_back("c++");
+        if (!llvm::any_of(options.cflags, [](auto& cflag) { return cflag.starts_with("-std="); })) {
+            args.push_back("-std=c++17");
+        }
+    }
+    clang::CompilerInvocation::CreateFromArgs(ci->getInvocation(), args, ci->getDiagnostics());
+
+    clang::TargetOptions pto;
+    pto.Triple = llvm::sys::getDefaultTargetTriple();
+    auto targetInfo = clang::TargetInfo::CreateTargetInfo(ci->getDiagnostics(), pto);
+    ci->setTarget(targetInfo);
+
+    ci->createFileManager();
+    ci->createSourceManager();
+    diagClient->srcManager = &ci->getSourceManager();
+
+    configureHeaderSearch(*ci, importerPath, options, cxxMode);
+
+    ci->createPreprocessor(clang::TU_Complete);
+    auto& pp = ci->getPreprocessor();
+    pp.getBuiltinInfo().initializeBuiltins(pp.getIdentifierTable(), pp.getLangOpts());
+    return ci;
+}
+
+// Records the function-like macros seen during a preprocessing-only pass. The
+// parameters and the spelled-out body are copied because Clang's MacroInfo dies
+// with the CompilerInstance that owns it.
+struct MacroCollector final : clang::PPCallbacks {
+    MacroCollector(Module& module, clang::CompilerInstance& compilerInstance)
+    : module(module), compilerInstance(compilerInstance) {}
+
+    void MacroDefined(const clang::Token& name, const clang::MacroDirective* macro) override {
+        auto* info = macro->getMacroInfo();
+        if (!info->isFunctionLike()) return;
+
+        FunctionLikeMacro entry;
+        entry.isVariadic = info->isVariadic();
+        for (const clang::IdentifierInfo* param : info->params()) {
+            llvm::StringRef paramName = param->getName();
+            // Variadic macros store __VA_ARGS__ as their last parameter; it is
+            // matched as the trailing arguments instead of a named parameter.
+            if (paramName == "__VA_ARGS__") continue;
+            entry.params.push_back(paramName.str());
+        }
+
+        for (const clang::Token& token : info->tokens()) {
+            if (!entry.body.empty()) entry.body += ' ';
+            entry.body += clang::Lexer::getSpelling(token, compilerInstance.getSourceManager(), compilerInstance.getLangOpts());
+        }
+
+        // Macros from pseudo-files (e.g. -D defines) carry no usable location.
+        auto presumed = compilerInstance.getSourceManager().getPresumedLoc(info->getDefinitionLoc());
+        if (!presumed.isInvalid() && !llvm::StringRef(presumed.getFilename()).starts_with("<")) {
+            entry.location = Location(internString(presumed.getFilename()).data(),
+                                      Location::IntegerType(presumed.getLine()),
+                                      Location::IntegerType(presumed.getColumn()));
+        }
+
+        module.functionLikeMacros[name.getIdentifierInfo()->getName()] = std::move(entry);
+    }
+
+    void MacroUndefined(const clang::Token& name, const clang::MacroDefinition&, const clang::MacroDirective*) override {
+        module.functionLikeMacros.erase(name.getIdentifierInfo()->getName());
+    }
+
+    Module& module;
+    clang::CompilerInstance& compilerInstance;
 };
 
 } // namespace
@@ -1619,62 +1733,11 @@ bool cx::importCHeader(SourceFile& importer, ImportDecl& importDecl, Typechecker
         return true;
     }
 
-    clang::CompilerInstance ci;
-    clang::DiagnosticOptions diagOpts;
-    auto* diagClient = new ErrorIgnoringTextDiagPrinter(llvm::errs(), diagOpts);
-    ci.createDiagnostics(diagClient);
-
     bool cxxMode = isCxxHeader(headerName);
-    auto args = map(typechecker.options.cflags, [](auto& cflag) { return cflag.c_str(); });
-    args.push_back("-fgnuc-version=4.2.1"); // Enable compatibility with GCC macros in imported headers.
-#ifdef _WIN32
-    args.push_back("-fms-extensions"); // Needed to parse MSVC system headers.
-#endif
-    if (cxxMode) {
-        args.push_back("-x");
-        args.push_back("c++");
-        if (!llvm::any_of(typechecker.options.cflags, [](auto& cflag) { return cflag.starts_with("-std="); })) {
-            args.push_back("-std=c++17");
-        }
-    }
-    clang::CompilerInvocation::CreateFromArgs(ci.getInvocation(), args, ci.getDiagnostics());
-
-    clang::TargetOptions pto;
-    pto.Triple = llvm::sys::getDefaultTargetTriple();
-    auto targetInfo = clang::TargetInfo::CreateTargetInfo(ci.getDiagnostics(), pto);
-    ci.setTarget(targetInfo);
-
-    ci.createFileManager();
-    ci.createSourceManager();
-    diagClient->srcManager = &ci.getSourceManager();
-
-    llvm::SmallString<256> importerDirectory;
-    fs::real_path(importer.filePath, importerDirectory);
-    ci.getHeaderSearchOpts().AddPath(path::parent_path(importerDirectory), clang::frontend::Quoted, false, true);
-
-    auto addSystemPath = [&](llvm::StringRef includePath) {
-        ci.getHeaderSearchOpts().AddPath(includePath, clang::frontend::System, false, true);
-        ci.getHeaderSearchOpts().AddPath(includePath, clang::frontend::System, false, false);
-    };
-    // The importer intentionally searches the full import paths (including
-    // project directories), while hasInclude() only tests toolchain and
-    // library headers, so a project-local header imports but fails the check.
-    for (llvm::StringRef includePath : llvm::concat<const std::string>(typechecker.options.importSearchPaths, getCCompilerSearchPaths()))
-        addSystemPath(includePath);
-    if (cxxMode)
-        for (llvm::StringRef includePath : getCxxCompilerSearchPaths())
-            addSystemPath(includePath);
-    for (llvm::StringRef frameworkPath : typechecker.options.frameworkSearchPaths) {
-        ci.getHeaderSearchOpts().AddPath(frameworkPath, clang::frontend::System, true, true);
-        ci.getHeaderSearchOpts().AddPath(frameworkPath, clang::frontend::System, true, false);
-    }
-    for (llvm::StringRef define : typechecker.options.defines) {
-        ci.getPreprocessorOpts().addMacroDef(define);
-    }
-
-    ci.createPreprocessor(clang::TU_Complete);
+    auto ciOwned = createHeaderCompilerInstance(importer.filePath, typechecker.options, cxxMode);
+    clang::CompilerInstance& ci = *ciOwned;
+    auto& targetInfo = ci.getTarget();
     auto& pp = ci.getPreprocessor();
-    pp.getBuiltinInfo().initializeBuiltins(pp.getIdentifierTable(), pp.getLangOpts());
 
     clang::HeaderSearch& headerSearch = ci.getPreprocessor().getHeaderSearchInfo();
     auto fileEntry = headerSearch.LookupFile(headerName, {}, false, nullptr, nullptr, {}, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr);
@@ -1705,7 +1768,7 @@ bool cx::importCHeader(SourceFile& importer, ImportDecl& importDecl, Typechecker
     ci.createASTContext();
     std::unique_ptr<clang::MangleContext> mangleContext;
     if (cxxMode) mangleContext.reset(ci.getASTContext().createMangleContext());
-    auto cToCxConverter = new CToCxConverter(*module, typechecker, targetInfo, ci.getSourceManager(), cxxMode, mangleContext.get());
+    auto cToCxConverter = new CToCxConverter(*module, typechecker, &targetInfo, ci.getSourceManager(), cxxMode, mangleContext.get());
     ci.setASTConsumer(std::unique_ptr<CToCxConverter>(cToCxConverter));
     ci.createSema(clang::TU_Complete, nullptr);
     auto macroImporter = std::make_unique<MacroImporter>(*module, *cToCxConverter, ci, typechecker);
@@ -1735,6 +1798,35 @@ bool cx::importCHeader(SourceFile& importer, ImportDecl& importDecl, Typechecker
     return true;
 }
 
+void cx::collectCHeaderMacros(llvm::StringRef importerPath, llvm::StringRef headerName, const CompileOptions& options, Module& module) {
+    bool cxxMode = isCxxHeader(headerName);
+    auto ciOwned = createHeaderCompilerInstance(importerPath, options, cxxMode);
+    clang::CompilerInstance& ci = *ciOwned;
+    auto& pp = ci.getPreprocessor();
+
+    clang::HeaderSearch& headerSearch = pp.getHeaderSearchInfo();
+    auto fileEntry = headerSearch.LookupFile(headerName, {}, false, nullptr, nullptr, {}, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr);
+    // A missing header is reported by the real import; staying silent here keeps
+    // the error from appearing twice.
+    if (!fileEntry) return;
+
+    pp.addPPCallbacks(std::make_unique<MacroCollector>(module, ci));
+
+    auto fileID = ci.getSourceManager().createFileID(*fileEntry, clang::SourceLocation(), clang::SrcMgr::C_System);
+    ci.getSourceManager().setMainFileID(fileID);
+    ci.getDiagnosticClient().BeginSourceFile(ci.getLangOpts(), &pp);
+    pp.EnterMainSourceFile();
+
+    // Preprocessing alone is enough to see every macro definition; skipping the
+    // AST keeps this pass cheap compared to the real import.
+    clang::Token token;
+    do {
+        pp.Lex(token);
+    } while (token.isNot(clang::tok::eof));
+
+    ci.getDiagnosticClient().EndSourceFile();
+}
+
 void cx::resetCImportState() {
     CToCxConverter::resetAnonymousRecordCount();
 }
@@ -1745,6 +1837,11 @@ bool cx::importCHeader(SourceFile&, ImportDecl&, Typechecker&) {
     // C header imports are not supported in builds without the Clang-based
     // importer. Returning false makes the caller report an error.
     return false;
+}
+
+void cx::collectCHeaderMacros(llvm::StringRef, llvm::StringRef, const CompileOptions&, Module&) {
+    // Without the Clang-based importer there are no macros to expand; the import
+    // itself already fails with an error.
 }
 
 void cx::resetCImportState() {}

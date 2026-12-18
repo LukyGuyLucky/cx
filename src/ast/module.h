@@ -32,6 +32,17 @@ struct SourceFile {
     std::vector<Module*> importedModules;
 };
 
+/// A function-like macro imported from a C header. The body is kept as spelled
+/// source text instead of Clang tokens: Clang's MacroInfo is owned by the
+/// CompilerInstance that imported the header and dies when that returns.
+struct FunctionLikeMacro {
+    std::vector<std::string> params;
+    bool isVariadic = false;
+    /// Body tokens joined by single spaces, re-lexed on each expansion.
+    std::string body;
+    Location location;
+};
+
 struct Scope {
     Decl* parent;
     SymbolTable* symbolTable;
@@ -230,6 +241,10 @@ public:
     // Function-like C macros, which are not imported, by name with their
     // definition location: unknown identifiers matching one get a hint note.
     llvm::StringMap<Location> skippedFunctionLikeMacros;
+    // Function-like C macros imported for expansion while parsing, by name.
+    // Populated when the parser sees the import, so only macros defined above
+    // their use are visible, matching C.
+    llvm::StringMap<FunctionLikeMacro> functionLikeMacros;
     // Namespaces declared in this module by `namespace foo;`, with declaration locations.
     llvm::StringMap<Location> namespaces;
 };

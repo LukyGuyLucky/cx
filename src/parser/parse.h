@@ -84,6 +84,10 @@ private:
     Token lookAhead(int offset);
     Token consumeToken();
     Location getLastTokenEndLocation();
+    /// Expands a function-like C macro call starting at the current token,
+    /// replacing the call in the token buffer with the substituted body.
+    /// Returns false when the current token is not a macro call.
+    bool tryExpandFunctionLikeMacro();
     template<typename T, typename... Args> T* makeExpr(Args&&... args) {
         T* expr = makeAST<T>(std::forward<Args>(args)...);
         expr->endLocation = getLastTokenEndLocation();

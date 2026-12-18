@@ -17,6 +17,7 @@
 #include "../ast/module.h"
 #include "../ast/token.h"
 #include "../driver/driver.h"
+#include "../sema/c-import.h"
 #include "../support/utility.h"
 #include "lex.h"
 
@@ -65,6 +66,217 @@ Token Parser::consumeToken() {
     }
     currentTokenIndex++;
     return token;
+}
+
+bool Parser::tryExpandFunctionLikeMacro() {
+    if (currentToken() != Token::Identifier) return false;
+    if (lookAhead(1) != Token::LeftParen) return false;
+
+    auto it = currentModule->functionLikeMacros.find(currentToken().getString());
+    if (it == currentModule->functionLikeMacros.end()) return false;
+
+    const FunctionLikeMacro& macro = it->second;
+    Location callLocation = currentToken().location;
+
+    // Split the argument list on commas at paren depth one, so nested calls and
+    // parenthesized expressions stay in a single argument.
+    std::vector<std::vector<Token>> args(1);
+    int depth = 0;
+    int offset = 1;
+    while (true) {
+        Token token = lookAhead(offset);
+        if (token == Token::None) return false;
+        if (token == Token::LeftParen) {
+            depth++;
+            if (depth == 1) {
+                offset++;
+                continue;
+            }
+        } else if (token == Token::RightParen) {
+            depth--;
+            if (depth == 0) {
+                offset++;
+                break;
+            }
+        } else if (token == Token::Comma && depth == 1) {
+            args.emplace_back();
+            offset++;
+            continue;
+        }
+        args.back().push_back(token);
+        offset++;
+    }
+    size_t callEnd = currentTokenIndex + size_t(offset);
+
+    // `F()` yields one empty argument; treat it as none for a zero-parameter macro.
+    if (args.size() == 1 && args.front().empty() && macro.params.empty() && !macro.isVariadic) {
+        args.clear();
+    }
+
+    size_t fixedCount = macro.params.size();
+    if (args.size() < fixedCount) return false;
+    if (!macro.isVariadic && args.size() > fixedCount) return false;
+
+    llvm::StringMap<std::vector<Token>> bindings;
+    for (size_t i = 0; i < fixedCount; i++) {
+        bindings[macro.params[i]] = std::move(args[i]);
+    }
+    if (macro.isVariadic) {
+        std::vector<Token> rest;
+        for (size_t i = fixedCount; i < args.size(); i++) {
+            if (i > fixedCount) rest.push_back(Token(Token::Comma, callLocation));
+            for (Token& argToken : args[i]) rest.push_back(argToken);
+        }
+        bindings["__VA_ARGS__"] = std::move(rest);
+    }
+
+    // Drop whitespace touching '#', so "n ## __" becomes "n##__". Otherwise the
+    // body lexer sees a bare "__", which it rejects as a reserved identifier.
+    std::string bodyText;
+    for (size_t i = 0; i < macro.body.size(); i++) {
+        char c = macro.body[i];
+        if (c == ' ' || c == '\t' || c == '\n' || c == '\r') {
+            size_t next = i;
+            while (next < macro.body.size() &&
+                   (macro.body[next] == ' ' || macro.body[next] == '\t' || macro.body[next] == '\n' ||
+                    macro.body[next] == '\r')) {
+                next++;
+            }
+            bool afterHash = !bodyText.empty() && bodyText.back() == '#';
+            bool beforeHash = next < macro.body.size() && macro.body[next] == '#';
+            if (afterHash || beforeHash) {
+                i = next - 1;
+                continue;
+            }
+        }
+        bodyText.push_back(c);
+    }
+
+    // Drop whitespace touching '#', so "n ## __" becomes "n##__". Otherwise the
+    // body lexer sees a bare "__", which it rejects as a reserved identifier.
+    std::string hashJoinedBody;
+    for (size_t i = 0; i < macro.body.size(); i++) {
+        char c = macro.body[i];
+        if (c == ' ' || c == '\t' || c == '\n' || c == '\r') {
+            size_t next = i;
+            while (next < macro.body.size() &&
+                   (macro.body[next] == ' ' || macro.body[next] == '\t' || macro.body[next] == '\n' ||
+                    macro.body[next] == '\r')) {
+                next++;
+            }
+            bool afterHash = !hashJoinedBody.empty() && hashJoinedBody.back() == '#';
+            bool beforeHash = next < macro.body.size() && macro.body[next] == '#';
+            if (afterHash || beforeHash) {
+                i = next - 1;
+                continue;
+            }
+        }
+        hashJoinedBody.push_back(c);
+    }
+
+    // Re-lex the body. The module owns the buffer so the tokens' spellings stay
+    // alive after this function returns.
+    auto buffer = llvm::MemoryBuffer::getMemBufferCopy(hashJoinedBody);
+
+    // Re-lex the body. The module owns the buffer so the tokens' spellings stay
+    // alive after this function returns.
+    auto bodyBuffer = llvm::MemoryBuffer::getMemBufferCopy(hashJoinedBody);
+    Lexer bodyLexer(*bodyBuffer);
+    currentModule->fileBuffers.push_back(std::move(bodyBuffer));
+
+    // Collect the body tokens before substituting anything. The lexer glues '#'
+    // to the following identifier ("#x" is one token), so a parameter sitting
+    // behind '#' stays hidden until the run is split off.
+    std::vector<Token> rawBody;
+    while (true) {
+        Token token = bodyLexer.nextToken();
+        if (token == Token::None) break;
+        // Point diagnostics at the call site rather than the macro definition.
+        token.location = callLocation;
+        rawBody.push_back(token);
+    }
+
+    // Split '#' runs off the front of each token. The lexer accepts '#' as an
+    // identifier start, so "n##__" lexes as 'n', '#', '#__'.
+    std::vector<Token> normalized;
+    for (Token& token : rawBody) {
+        llvm::StringRef spelling = token.getString();
+        if (token != Token::Identifier || !spelling.starts_with("#")) {
+            normalized.push_back(token);
+            continue;
+        }
+        size_t hashes = spelling.find_first_not_of('#');
+        if (hashes == llvm::StringRef::npos) hashes = spelling.size();
+        for (size_t h = 0; h < hashes; h++) {
+            normalized.push_back(Token(Token::Identifier, callLocation, "#"));
+        }
+        if (hashes < spelling.size()) {
+            normalized.push_back(Token(Token::Identifier, callLocation, spelling.drop_front(hashes)));
+        }
+    }
+
+    // Substitute parameters now that '#' no longer hides them.
+    std::vector<Token> expanded;
+    for (Token& token : normalized) {
+        if (token == Token::Identifier) {
+            auto binding = bindings.find(token.getString());
+            if (binding != bindings.end()) {
+                for (Token& argToken : binding->second) expanded.push_back(argToken);
+                continue;
+            }
+        }
+        expanded.push_back(token);
+    }
+
+    // Join the operands around '##'. Both sides come from the substituted stream,
+    // so a pasted parameter contributes its argument. The joined spelling lives
+    // in a module-owned buffer so the token outlives this call.
+    std::vector<Token> pasted;
+    for (size_t i = 0; i < expanded.size(); i++) {
+        Token token = expanded[i];
+        bool isHash = token == Token::Identifier && token.getString() == "#";
+        if (isHash && !pasted.empty() && i + 2 < expanded.size() &&
+            expanded[i + 1] == Token::Identifier && expanded[i + 1].getString() == "#") {
+            Token right = expanded[i + 2];
+            std::string joined = pasted.back().getString().str() + right.getString().str();
+            auto buffer = llvm::MemoryBuffer::getMemBufferCopy(joined);
+            llvm::StringRef spelling = buffer->getBuffer();
+            currentModule->fileBuffers.push_back(std::move(buffer));
+            pasted.back() = Token(Token::Identifier, callLocation, spelling);
+            i += 2;
+            continue;
+        }
+        pasted.push_back(token);
+    }
+
+    // Turn '#operand' into a string literal holding the operand's spelling.
+    std::vector<Token> stringified;
+    for (size_t i = 0; i < pasted.size(); i++) {
+        Token token = pasted[i];
+        bool isHash = token == Token::Identifier && token.getString() == "#";
+        if (isHash && i + 1 < pasted.size()) {
+            std::string quoted = "\"" + pasted[i + 1].getString().str() + "\"";
+            auto buffer = llvm::MemoryBuffer::getMemBufferCopy(quoted);
+            llvm::StringRef spelling = buffer->getBuffer();
+            currentModule->fileBuffers.push_back(std::move(buffer));
+            stringified.push_back(Token(Token::StringLiteral, callLocation, spelling));
+            i++;
+            continue;
+        }
+        stringified.push_back(token);
+    }
+    expanded = std::move(stringified);
+
+    // Splice the expansion over the whole call in the token buffer.
+    auto begin = tokenBuffer.begin() + currentTokenIndex;
+    auto insertPos = tokenBuffer.erase(begin, begin + (callEnd - currentTokenIndex));
+    tokenBuffer.insert(insertPos, expanded.begin(), expanded.end());
+
+    // An expansion at end of input can leave nothing to consume.
+    if (currentTokenIndex == tokenBuffer.size()) {
+        tokenBuffer.emplace_back(lexer.nextToken());
+    }
+    return true;
 }
 
 /// Returns one past the last consumed token, i.e. the end of the
@@ -1090,6 +1302,12 @@ bool Parser::conditionParens() {
 ///                  paren-expr | array-literal | anonymous-struct-literal | index-expr | index-assignment-expr
 ///                  member-expr | unwrap-expr | lambda-expr | sizeof-expr
 Expr* Parser::parsePostfixExpr() {
+    // Expand macro calls before choosing a parse branch, so the parser sees the
+    // substituted tokens rather than the macro name. The loop handles a body
+    // that begins with another macro call; the cap stops self-referential ones.
+    for (int expansions = 0; expansions < 64 && tryExpandFunctionLikeMacro(); expansions++) {
+    }
+
     Expr* expr;
 
     switch (currentToken()) {
@@ -2529,6 +2747,13 @@ ImportDecl* Parser::parseImportDecl() {
     }
 
     parseStmtTerminator("after 'import' declaration");
+
+    // C headers are also collected here so their function-like macros can be
+    // expanded while parsing. The real import runs later, during typechecking.
+    if (importTarget.ends_with(".h") || isCxxHeader(importTarget)) {
+        collectCHeaderMacros(lexer.getFilePath(), importTarget, options, *currentModule);
+    }
+
     return makeAST<ImportDecl>(std::move(importTarget), *currentModule, location);
 }
 
@@ -2715,6 +2940,12 @@ Decl* Parser::parseTopLevelDecl(bool addToSymbolTable) {
     Decl* decl = nullptr;
 
 start:
+    // TODO(cx-macros): decide whether cx macros need expansion at declaration
+    // position. C macros are not allowed in .cx sources by design, so nothing
+    // reaches this hook today; delete it if the cx macro design does not need it.
+    for (int expansions = 0; expansions < 64 && tryExpandFunctionLikeMacro(); expansions++) {
+    }
+
     switch (currentToken()) {
     case Token::Private:
         parsePrivateSpecifier(accessLevel);
