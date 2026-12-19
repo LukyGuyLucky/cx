@@ -972,6 +972,56 @@ static llvm::APSInt convertInt(llvm::APSInt value, unsigned width, bool isUnsign
     return value;
 }
 
+static bool isBuiltinTypeKeyword(clang::tok::TokenKind kind) {
+    switch (kind) {
+    case clang::tok::kw_void:   case clang::tok::kw_bool:  case clang::tok::kw__Bool:
+    case clang::tok::kw_char:   case clang::tok::kw_short: case clang::tok::kw_int:
+    case clang::tok::kw_long:   case clang::tok::kw_float: case clang::tok::kw_double:
+    case clang::tok::kw_signed: case clang::tok::kw_unsigned:
+    case clang::tok::kw_struct: case clang::tok::kw_union: case clang::tok::kw_enum:
+    case clang::tok::kw_const:  case clang::tok::kw_volatile:
+        return true;
+    default:
+        return false;
+    }
+}
+
+// Classifies a macro body that failed to fold, so the eventual diagnostic can
+// say why instead of leaving the user with a bare 'unknown identifier'.
+// Deliberately narrow: anything unrecognised stays silent, because most
+// multi-token macros are not constants at all (`#define BEGIN {`).
+static std::optional<SkippedMacroReason> classifyMacroFoldFailure(
+    llvm::ArrayRef<clang::Token> tokens) {
+    if (tokens.empty()) return std::nullopt;
+
+    if (tokens[0].is(clang::tok::kw_sizeof)) return SkippedMacroReason::Sizeof;
+
+    if (tokens[0].is(clang::tok::identifier) && tokens.size() > 1 &&
+        tokens[1].is(clang::tok::l_paren))
+        return SkippedMacroReason::Call;
+
+    if (tokens[0].is(clang::tok::l_paren)) {
+        // '(T)expr' -- claimed only when the parenthesised run holds a builtin
+        // type keyword, so '(a)+b' with an unknown 'a' is not mislabelled.
+        bool sawTypeKeyword = false;
+        size_t depth = 0;
+        for (size_t i = 0; i < tokens.size(); ++i) {
+            if (tokens[i].is(clang::tok::l_paren)) { ++depth; continue; }
+            if (tokens[i].is(clang::tok::r_paren)) {
+                if (--depth == 0) {
+                    bool hasOperand = i + 1 < tokens.size();
+                    if (sawTypeKeyword && hasOperand) return SkippedMacroReason::Cast;
+                    return std::nullopt;
+                }
+                continue;
+            }
+            if (depth == 1 && isBuiltinTypeKeyword(tokens[i].getKind()))
+                sawTypeKeyword = true;
+        }
+    }
+    return std::nullopt;
+}
+
 struct MacroImporter final : clang::PPCallbacks {
     MacroImporter(Module& module, CToCxConverter& cToCxConverter, clang::CompilerInstance& compilerInstance, Typechecker& typechecker)
     : module(module), cToCxConverter(cToCxConverter), compilerInstance(compilerInstance), typechecker(typechecker) {}
@@ -1017,6 +1067,7 @@ struct MacroImporter final : clang::PPCallbacks {
             }
             return;
         }
+        tokens = stripWholeParens(tokens);
         if (!tokens.empty() && llvm::all_of(tokens, [](auto& token) { return token.getKind() == clang::tok::string_literal; })) {
             importStringConstant(macroName, tokens); // Implicitly concatenated strings import as one.
             return;
@@ -1025,7 +1076,20 @@ struct MacroImporter final : clang::PPCallbacks {
         if (tryImportCompoundLiteral(macroName, tokens)) return;
         // Anything else imports only if it evaluates to a number. Failures skip
         // silently: most multi-token macros aren't constants (`#define BEGIN {`).
-        if (auto value = evaluateMacroExpression(tokens)) importEvaluatedConstant(macroName, *value);
+        if (auto value = evaluateMacroExpression(tokens)) {
+            importEvaluatedConstant(macroName, *value);
+            return;
+        }
+        // Recorded rather than reported: the macro may never be used, and
+        // headers like windows.h contain thousands of unfoldable macros.
+        if (auto reason = classifyMacroFoldFailure(tokens)) {
+            Location location;
+            auto presumed = compilerInstance.getSourceManager().getPresumedLoc(info->getDefinitionLoc());
+            if (!presumed.isInvalid() && !llvm::StringRef(presumed.getFilename()).starts_with("<")) {
+                location = cToCxConverter.toCx(info->getDefinitionLoc());
+            }
+            module.addSkippedObjectLikeMacro(macroName, location, *reason);
+        }
     }
 
     void MacroUndefined(const clang::Token& name, const clang::MacroDefinition&, const clang::MacroDirective*) override {
@@ -1157,6 +1221,26 @@ private:
     // preceding declaration converts, so the struct may not exist yet. Scalar
     // elements evaluate now (textual order, like the scalar evaluator); type
     // resolution and checking wait for flushPendingCompounds.
+    // ((Shape){2,3}) is (Shape){2,3}: strip redundant outer parens wrapping the whole
+    // token sequence, so compound literals wrapped in parens still import.
+    static llvm::ArrayRef<clang::Token> stripWholeParens(llvm::ArrayRef<clang::Token> tokens) {
+        while (tokens.size() >= 2 && tokens.front().getKind() == clang::tok::l_paren
+               && tokens.back().getKind() == clang::tok::r_paren) {
+            int depth = 0;
+            bool whole = true;
+            for (size_t i = 0; i < tokens.size(); ++i) {
+                auto kind = tokens[i].getKind();
+                if (kind == clang::tok::l_paren) {
+                    ++depth;
+                } else if (kind == clang::tok::r_paren) {
+                    if (--depth == 0 && i + 1 != tokens.size()) { whole = false; break; }
+                }
+            }
+            if (!whole || depth != 0) break;
+            tokens = tokens.slice(1, tokens.size() - 2);
+        }
+        return tokens;
+    }
     bool tryImportCompoundLiteral(llvm::StringRef macroName, llvm::ArrayRef<clang::Token> tokens) {
         size_t pos = 0;
         auto typeName = parseCompoundTypeName(tokens, pos);
@@ -1380,8 +1464,16 @@ private:
             if (it == importedConstants.end()) return std::nullopt;
             return it->second;
         }
+	case clang::tok::kw_sizeof:
+            ++pos;
+            return parseSizeof(tokens, pos);
         case clang::tok::l_paren: {
             ++pos;
+            if (auto castType = tryParseCast(tokens, pos)) {
+                auto operand = parseUnaryExpr(tokens, pos);
+                if (!operand) return std::nullopt;
+                return applyCast(*castType, *operand);
+            }
             auto inner = parseBinaryExpr(tokens, pos, 1);
             if (!inner || pos >= tokens.size() || tokens[pos].getKind() != clang::tok::r_paren) return std::nullopt;
             ++pos;
@@ -1392,6 +1484,130 @@ private:
         }
     }
 
+    // Recognises '(T)' where T is a builtin integer type, consuming it and
+    // returning the target type. Anything else leaves pos untouched, so
+    // '(a)+b' still parses as a parenthesised expression.
+    std::optional<clang::QualType> tryParseCast(llvm::ArrayRef<clang::Token> tokens, size_t& pos) {
+        size_t scan = pos;
+        while (scan < tokens.size() && tokens[scan].getKind() != clang::tok::r_paren) {
+            if (!isBuiltinTypeKeyword(tokens[scan].getKind())) return std::nullopt;
+            ++scan;
+        }
+        if (scan == pos || scan >= tokens.size()) return std::nullopt;
+        auto type = castTargetType(tokens.slice(pos, scan - pos));
+        if (!type) return std::nullopt;
+        pos = scan + 1;
+        return type;
+    }
+
+    // Maps a run of builtin type keywords to a C integer type. Float, char,
+    // void, and qualified runs return null: they fall back to the old failure
+    // path, which still reports a cast note.
+    std::optional<clang::QualType> castTargetType(llvm::ArrayRef<clang::Token> tokens) {
+        auto& context = compilerInstance.getASTContext();
+        bool isUnsigned = false, isSigned = false, isShort = false, isLong = false, isLongLong = false;
+        for (auto& token : tokens) {
+            switch (token.getKind()) {
+            case clang::tok::kw_unsigned: isUnsigned = true; break;
+            case clang::tok::kw_signed: isSigned = true; break;
+            case clang::tok::kw_short: isShort = true; break;
+            case clang::tok::kw_long:
+                if (isLong) isLongLong = true;
+                isLong = true;
+                break;
+            case clang::tok::kw_int: break;
+            default: return std::nullopt;
+            }
+        }
+        if (isUnsigned && isSigned) return std::nullopt;
+        if (isShort) return isUnsigned ? context.UnsignedShortTy : context.ShortTy;
+        if (isLongLong) return isUnsigned ? context.UnsignedLongLongTy : context.LongLongTy;
+        if (isLong) return isUnsigned ? context.UnsignedLongTy : context.LongTy;
+        return isUnsigned ? context.UnsignedIntTy : context.IntTy;
+    }
+
+    // Applies an integer cast, wrapping out-of-range values and truncating
+    // floats toward zero, as C does.
+    std::optional<EvaluatedConstant> applyCast(clang::QualType type, const EvaluatedConstant& operand) {
+        auto& context = compilerInstance.getASTContext();
+        unsigned width = context.getTypeSize(type);
+        bool isUnsigned = type->isUnsignedIntegerType();
+        if (operand.isFloat) {
+            llvm::APSInt truncated(width, isUnsigned);
+            bool exact = false;
+            operand.floatValue.convertToInteger(truncated, llvm::RoundingMode::TowardZero, &exact);
+            return EvaluatedConstant::fromInt(convertInt(std::move(truncated), width, isUnsigned), type);
+        }
+        return EvaluatedConstant::fromInt(convertInt(operand.intValue, width, isUnsigned), type);
+    }
+    
+    // A builtin arithmetic type spelled with C keywords, or null. Unlike a cast
+    // target this also accepts floating types, which 'sizeof' does accept.
+    std::optional<clang::QualType> parseBuiltinScalarType(llvm::ArrayRef<clang::Token> tokens, size_t& pos) {
+        auto& context = compilerInstance.getASTContext();
+        size_t start = pos;
+        bool isUnsigned = false, isSigned = false, isShort = false, isLong = false, isLongLong = false;
+        bool isFloat = false, isDouble = false, isChar = false;
+        while (pos < tokens.size()) {
+            auto kind = tokens[pos].getKind();
+            if (kind == clang::tok::kw_unsigned) isUnsigned = true;
+            else if (kind == clang::tok::kw_signed) isSigned = true;
+            else if (kind == clang::tok::kw_short) isShort = true;
+            else if (kind == clang::tok::kw_long) {
+                if (isLong) isLongLong = true;
+                isLong = true;
+            } else if (kind == clang::tok::kw_int) {
+            } else if (kind == clang::tok::kw_float) isFloat = true;
+            else if (kind == clang::tok::kw_double) isDouble = true;
+            else if (kind == clang::tok::kw_char) isChar = true;
+            else break;
+            ++pos;
+        }
+        if (pos == start) return std::nullopt;
+        if (isFloat) return context.FloatTy;
+        if (isDouble) return isLong ? context.LongDoubleTy : context.DoubleTy;
+        if (isChar) return isUnsigned ? context.UnsignedCharTy : (isSigned ? context.SignedCharTy : context.CharTy);
+        if (isUnsigned && isSigned) return std::nullopt;
+        if (isShort) return isUnsigned ? context.UnsignedShortTy : context.ShortTy;
+        if (isLongLong) return isUnsigned ? context.UnsignedLongLongTy : context.LongLongTy;
+        if (isLong) return isUnsigned ? context.UnsignedLongTy : context.LongTy;
+        return isUnsigned ? context.UnsignedIntTy : context.IntTy;
+    }
+
+    // 'sizeof' yields size_t, not int, and counts bytes, not bits.
+    EvaluatedConstant makeSizeConstant(clang::QualType measured) {
+        auto& context = compilerInstance.getASTContext();
+        clang::QualType sizeType = context.getSizeType();
+        unsigned width = context.getTypeSize(sizeType);
+        uint64_t bytes = context.getTypeSizeInChars(measured).getQuantity();
+        return EvaluatedConstant::fromInt(llvm::APSInt(llvm::APInt(width, bytes), true), sizeType);
+    }
+
+    // 'sizeof(T)' for a builtin scalar or pointer to one, and 'sizeof expr' for
+    // an expression whose type is known. Structs, unions, enums, and typedefs
+    // are deliberately absent: laying them out needs record layout, which the
+    // importer does not have, so those keep reporting a note.
+    std::optional<EvaluatedConstant> parseSizeof(llvm::ArrayRef<clang::Token> tokens, size_t& pos) {
+        auto& context = compilerInstance.getASTContext();
+        if (pos < tokens.size() && tokens[pos].getKind() == clang::tok::l_paren) {
+            size_t scan = pos + 1;
+            if (auto base = parseBuiltinScalarType(tokens, scan)) {
+                clang::QualType type = *base;
+                while (scan < tokens.size() && tokens[scan].getKind() == clang::tok::star) {
+                    type = context.getPointerType(type);
+                    ++scan;
+                }
+                if (scan < tokens.size() && tokens[scan].getKind() == clang::tok::r_paren) {
+                    pos = scan + 1;
+                    return makeSizeConstant(type);
+                }
+            }
+        }
+        auto operand = parseUnaryExpr(tokens, pos);
+        if (!operand || operand->intType.isNull()) return std::nullopt;
+        return makeSizeConstant(operand->intType);
+    }
+    
     // Skips one balanced paren group (builtin call arguments); false when unbalanced.
     static bool skipBalancedParens(llvm::ArrayRef<clang::Token> tokens, size_t& pos) {
         if (pos >= tokens.size() || tokens[pos].getKind() != clang::tok::l_paren) return false;

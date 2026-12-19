@@ -284,6 +284,8 @@ target_precompile_headers(libcx PRIVATE src/pch.h)
 set_source_files_properties(src/sema/c-import.cpp src/driver/clang.cpp PROPERTIES SKIP_UNITY_BUILD_INCLUSION ON)
 
 add_executable(cx src/cli/main.cpp)
+add_custom_command(TARGET cx POST_BUILD
+  COMMAND ${CMAKE_COMMAND} -E echo "==> $<TARGET_FILE:cx>")
 target_link_libraries(cx libcx)
 if(MSVC)
     # JITed `cx run` programs execute on this thread; reserve the same 8MB stack the link-and-exec path gives run children.

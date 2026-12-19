@@ -118,6 +118,21 @@ static std::error_code importModuleSourcesInDirectoryRecursively(const llvm::Twi
     return error;
 }
 
+// Injected into the std module before typechecking. Parsed as an ordinary
+// source file so its declarations take the normal registration path.
+static void parseBuiltinPrelude(Module& module, const CompileOptions& options) {
+    for (const auto& sourceFile : module.sourceFiles) {
+        if (sourceFile.filePath == "<cx-prelude>") return;
+    }
+    auto buffer = llvm::MemoryBuffer::getMemBufferCopy(R"cx(
+int cx_preludeProbe() {
+    return 42;
+}
+)cx", "<cx-prelude>");
+    module.fileBuffers.push_back(std::move(buffer));
+    Parser(module.fileBuffers.back()->getMemBufferRef(), module, options).parse();
+}
+
 llvm::ErrorOr<const Module&> Typechecker::importModule(SourceFile* importer, llvm::StringRef moduleName) {
     if (Module* cached = Module::findImportedModule(moduleName)) {
         if (importer) importer->addImportedModule(cached);
@@ -160,6 +175,9 @@ llvm::ErrorOr<const Module&> Typechecker::importModule(SourceFile* importer, llv
 
 done:
     if (error) return error;
+    if (moduleName == "std") {
+        parseBuiltinPrelude(*module, *packageOptions);
+    }
     if (importer) importer->addImportedModule(module);
     Module::registerImportedModule(module->name, module);
     typecheckModule(*module, *packageOptions, false);
@@ -639,6 +657,25 @@ Decl* Typechecker::tryFindDecl(llvm::StringRef name, Location location) {
     return nullptr;
 }
 
+static std::string describeSkippedObjectLikeMacro(llvm::StringRef name,
+                                                  SkippedMacroReason reason) {
+    switch (reason) {
+    case SkippedMacroReason::Cast:
+        return (StringBuilder() << "'" << name
+                << "' expands to a cast, which cx cannot evaluate while importing C headers; "
+                   "if you own the header, expose the value as an enum, otherwise define the constant on the cx side").string;
+    case SkippedMacroReason::Sizeof:
+        return (StringBuilder() << "'" << name
+                << "' expands to 'sizeof' applied to a type cx cannot lay out while importing C headers; "
+                   "if you own the header, expose it as an enum, otherwise define the constant on the cx side").string;
+    case SkippedMacroReason::Call:
+        return (StringBuilder() << "'" << name
+                << "' expands to a call, which has no compile-time value in C either; "
+                   "declare a function in the header, or compute the value on the cx side").string;
+    }
+    llvm_unreachable("unhandled SkippedMacroReason");
+}
+
 std::optional<Note> Typechecker::getSkippedMacroNote(llvm::StringRef name) const {
     std::vector<Module*> modules;
     if (currentModule) modules.push_back(currentModule);
@@ -646,6 +683,9 @@ std::optional<Note> Typechecker::getSkippedMacroNote(llvm::StringRef name) const
     for (Module* module : modules) {
         if (auto it = module->skippedFunctionLikeMacros.find(name); it != module->skippedFunctionLikeMacros.end()) {
             return Note{it->second, (StringBuilder() << "'" << name << "' is a function-like macro, which is not imported").string};
+        }
+	if (auto it = module->skippedObjectLikeMacros.find(name); it != module->skippedObjectLikeMacros.end()) {
+            return Note{it->second.first, describeSkippedObjectLikeMacro(name, it->second.second)};
         }
     }
     return std::nullopt;

@@ -14,6 +14,10 @@
 #include "decl.h"
 
 namespace cx {
+	
+// Why a multi-token object-like macro could not be folded. Reported only when
+// the macro is actually referenced, so headers full of unused macros stay quiet.
+enum class SkippedMacroReason { Cast, Sizeof, Call };
 
 struct Module;
 struct SymbolTable;
@@ -241,6 +245,20 @@ public:
     // Function-like C macros, which are not imported, by name with their
     // definition location: unknown identifiers matching one get a hint note.
     llvm::StringMap<Location> skippedFunctionLikeMacros;
+    
+    // Object-like C macros that looked like constants but could not be folded, by
+// name with their definition location and the reason. Same hint mechanism as
+// function-like macros, but the note explains why folding failed.
+llvm::StringMap<std::pair<Location, SkippedMacroReason>> skippedObjectLikeMacros;
+
+void addSkippedObjectLikeMacro(llvm::StringRef name, Location location,
+                               SkippedMacroReason reason) {
+    skippedObjectLikeMacros.try_emplace(name, location, reason);
+}
+void removeSkippedObjectLikeMacro(llvm::StringRef name) {
+    skippedObjectLikeMacros.erase(name);
+}
+    
     // Function-like C macros imported for expansion while parsing, by name.
     // Populated when the parser sees the import, so only macros defined above
     // their use are visible, matching C.
