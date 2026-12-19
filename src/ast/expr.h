@@ -344,11 +344,15 @@ bool isBuiltinOp(Token::Kind op, Type lhs, Type rhs);
 
 /// A compile-time expression returning the size or alignment of a given type, e.g. 'sizeof(int)'.
 struct SizeofExpr : Expr {
-    SizeofExpr(Type operandType, Location location, bool wantAlign = false)
-        : Expr(ExprKind::SizeofExpr, location), operandType(operandType), wantAlign(wantAlign) {}
+    SizeofExpr(Type operandType, Location location, bool wantAlign = false, bool wantName = false)
+    : Expr(ExprKind::SizeofExpr, location), operandType(operandType), wantAlign(wantAlign), wantName(wantName) {}
     static bool classof(const Expr* e) { return e->kind == ExprKind::SizeofExpr; }
     Type operandType;
     bool wantAlign = false;
+    bool wantName = false;
+    /// Generic parameter names visible where this node was parsed. Used to tell
+    /// whether meta(T).name is fully concrete; empty outside generic bodies.
+    llvm::SmallVector<std::string, 4> pendingGenericNames;
 };
 
 /// A member access expression using the dot syntax, such as 'a.b'.

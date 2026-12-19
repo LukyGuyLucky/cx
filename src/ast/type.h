@@ -161,6 +161,8 @@ struct Type {
     Type canonicalTwin() const;
     DestructorDecl* getDestructor() const;
     bool containsUnresolvedPlaceholder() const;
+    /// True if any BasicType name anywhere in this type equals one of `names`.
+    bool referencesAnyName(llvm::ArrayRef<std::string> names) const;
     bool containsReference() const;
     bool containsSlice() const;
     bool storesBorrow() const;

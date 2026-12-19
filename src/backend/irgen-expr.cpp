@@ -1488,6 +1488,7 @@ Value* IRGenerator::emitBuiltinCast(const CallExpr& expr) {
 }
 
 Value* IRGenerator::emitSizeofExpr(const SizeofExpr& expr) {
+    ASSERT(!expr.wantName && "meta(...).name must be folded before IR generation");
     // The cx type is int by default and adopts a peer numeric type, so the
     // size value is not fixed as uint64.
     return new SizeofInst{ValueKind::SizeofInst, getIRType(expr.operandType), getIRType(expr.type), "", expr.wantAlign};

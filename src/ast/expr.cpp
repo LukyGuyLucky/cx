@@ -198,7 +198,7 @@ bool Expr::isConstant() const {
 
     case ExprKind::SizeofExpr: {
         auto* sizeofExpr = llvm::cast<SizeofExpr>(this);
-        if (sizeofExpr->wantAlign) return false;
+        if (sizeofExpr->wantAlign || sizeofExpr->wantName) return false;
         return sizeofExpr->operandType.getSizeInBytes().has_value();
     }
 
@@ -287,7 +287,7 @@ bool Expr::isFoldableIntConstant() const {
     }
     case ExprKind::SizeofExpr: {
         auto* sizeofExpr = llvm::cast<SizeofExpr>(this);
-        if (sizeofExpr->wantAlign) return false;
+        if (sizeofExpr->wantAlign || sizeofExpr->wantName) return false;
         return sizeofExpr->operandType.getSizeInBytes().has_value();
     }
     case ExprKind::ImplicitCastExpr: {
@@ -388,6 +388,7 @@ llvm::APSInt Expr::getConstantIntegerValue() const {
         // Same shape as lexer-produced integer literals (signed 64-bit) so
         // mixed constant folding never sees mismatched APSInt widths.
         llvm::APSInt value(64, false);
+	ASSERT(!llvm::cast<SizeofExpr>(this)->wantName && "meta(...).name is not an integer constant");
         value = *llvm::cast<SizeofExpr>(this)->operandType.getSizeInBytes();
         return value;
     }
@@ -645,6 +646,20 @@ Expr* Expr::instantiateImpl(const llvm::StringMap<GenericArg>& genericArgs) cons
     case ExprKind::SizeofExpr: {
         auto* sizeofExpr = llvm::cast<SizeofExpr>(this);
         auto type = sizeofExpr->operandType.resolve(genericArgs);
+        if (sizeofExpr->wantName) {
+            // An inner template's parameter (e.g. U inside inner<U>) survives the
+            // outer instantiation untouched; defer folding to the next round.
+            if (type.referencesAnyName(sizeofExpr->pendingGenericNames)) {
+                auto* keep = makeAST<SizeofExpr>(type, sizeofExpr->location,
+                                                 /*wantAlign=*/false, /*wantName=*/true);
+                keep->pendingGenericNames = sizeofExpr->pendingGenericNames;
+                keep->endLocation = sizeofExpr->endLocation;
+                return keep;
+            }
+            auto* lit = makeAST<StringLiteralExpr>(type.getDisplayName(), sizeofExpr->location);
+            lit->endLocation = sizeofExpr->endLocation;
+            return lit;
+        }
         auto* newExpr = makeAST<SizeofExpr>(type, sizeofExpr->location, sizeofExpr->wantAlign);
         newExpr->endLocation = sizeofExpr->endLocation;
         return newExpr;

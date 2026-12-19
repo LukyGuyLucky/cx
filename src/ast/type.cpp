@@ -831,6 +831,51 @@ bool Type::containsUnresolvedPlaceholder() const {
     llvm_unreachable("all cases handled");
 }
 
+bool Type::referencesAnyName(llvm::ArrayRef<std::string> names) const {
+    switch (getKind()) {
+    case TypeKind::BasicType:
+        if (llvm::any_of(names, [&](const std::string& name) { return getName() == name; })) {
+            return true;
+        }
+        for (GenericArg genericArg : getGenericArgs()) {
+            if (genericArg.isType() && genericArg.getType().referencesAnyName(names)) {
+                return true;
+            }
+        }
+        return false;
+
+    case TypeKind::ArrayPointerType:
+        return getElementType().referencesAnyName(names);
+
+    case TypeKind::AnonymousStructType:
+        for (auto& element : getAnonymousStructElements()) {
+            if (element.type.referencesAnyName(names)) {
+                return true;
+            }
+        }
+        return false;
+
+    case TypeKind::FunctionType:
+        for (Type paramType : getParamTypes()) {
+            if (paramType.referencesAnyName(names)) {
+                return true;
+            }
+        }
+        return getReturnType().referencesAnyName(names);
+
+    case TypeKind::PointerType:
+        return getPointee().referencesAnyName(names);
+
+    case TypeKind::UnresolvedType:
+        // Still-unbound placeholder: cannot fold yet. Reaching here with wantName
+        // means an enclosing instantiation ran before this parameter was bound;
+        // the node is re-instantiated once the inner template gets its argument.
+        return true;
+    }
+
+    llvm_unreachable("all cases handled");
+}
+
 bool Type::isClosureType() const {
     auto* typeDecl = getDecl();
     return typeDecl && typeDecl->isClosure();

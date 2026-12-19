@@ -244,7 +244,25 @@ private:
     void parseAttributes(bool& isTest, Location& testLocation, bool& isManuallyDestroy, Location& manuallyDestroyLocation, DisabledChecks& disabledChecks,
                          Location& checksLocation, bool& isDiscardableResult, Location& discardableResultLocation);
     [[noreturn]] void errorMisplacedManuallyDestroy(Location location);
+    
+    /// Pushes the given template parameters onto activeGenericParamNames for the
+    /// lifetime of the object, restoring both the name stack and inGenericContext.
+    /// No-op when the declaration has no generic parameters, so non-generic
+    /// struct/enum bodies keep producing folded string literals.
+   class GenericScopeGuard {
+    public:
+        GenericScopeGuard(Parser& parser, AstVector<GenericParamDecl>* params);
+        ~GenericScopeGuard();
+        GenericScopeGuard(const GenericScopeGuard&) = delete;
+        GenericScopeGuard& operator=(const GenericScopeGuard&) = delete;
 
+    private:
+        Parser& parser;
+        size_t savedNameCount;
+        bool savedInGenericContext;
+    };
+    
+    
 private:
     Lexer lexer;
     Module* currentModule;
@@ -259,6 +277,10 @@ private:
     // parser-time size-expression resolution stays off so an array size can
     // never fold against a shadowed global.
     bool inBinderScope = false;
+    /// True while parsing any body nested inside a generic context.
+    bool inGenericContext = false;
+    /// Names of every generic parameter currently in scope, outermost first.
+    llvm::SmallVector<std::string, 4> activeGenericParamNames;
     // Errors recovered from in this parse() call; capped so pathological
     // input cannot stall the language server.
     int parseRecoveryErrors = 0;

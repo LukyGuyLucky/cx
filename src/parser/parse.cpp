@@ -773,7 +773,8 @@ Type Parser::parseArrayType(Type elementType) {
         }
         checkArraySizeDivisors(*sizeExpr);
        if (auto* sizeofExpr = llvm::dyn_cast<SizeofExpr>(sizeExpr); sizeofExpr && !sizeExpr->isFoldableIntConstant()) {
-            if (sizeofExpr->wantAlign) {
+               ASSERT(!sizeofExpr->wantName && "meta(...).name cannot be used as an array dimension");
+	       if (sizeofExpr->wantAlign) {
                 REPORT_ERROR(sizeExpr->location, "'.align' cannot be used as an array dimension");
             }
             std::vector<GenericArg> args;
@@ -952,7 +953,24 @@ SizeofExpr* Parser::parseSizeofExpr() {
     return makeExpr<SizeofExpr>(type, location);
 }
 
-/// meta-expr ::= 'meta' '(' type ')' '.' 'size'
+Parser::GenericScopeGuard::GenericScopeGuard(Parser& parser, AstVector<GenericParamDecl>* params)
+: parser(parser),
+  savedNameCount(parser.activeGenericParamNames.size()),
+  savedInGenericContext(parser.inGenericContext) {
+    if (params && !params->empty()) {
+        parser.inGenericContext = true;
+        for (auto& param : *params) {
+            parser.activeGenericParamNames.push_back(param.getName().str());
+        }
+    }
+}
+
+Parser::GenericScopeGuard::~GenericScopeGuard() {
+    parser.activeGenericParamNames.resize(savedNameCount);
+    parser.inGenericContext = savedInGenericContext;
+}
+
+/// meta-expr ::= 'meta' '(' type ')' '.' ('size' | 'align' | 'name')
 Expr* Parser::parseMetaExpr() {
     ASSERT(currentToken() == Token::Meta);
     auto location = getCurrentLocation();
@@ -962,14 +980,22 @@ Expr* Parser::parseMetaExpr() {
     parse(Token::RightParen);
     parse(Token::Dot);
     if (currentToken() != Token::Identifier) {
-        unexpectedToken(currentToken(), {}, "after 'meta(...)'; only '.size' and '.align' are supported");
+        unexpectedToken(currentToken(), {}, "after 'meta(...)'; only '.size', '.align' and '.name' are supported");
     }
     auto name = currentToken().getString();
-    if (name != "size" && name != "align") {
-        unexpectedToken(currentToken(), {}, "after 'meta(...)'; only '.size' and '.align' are supported");
+    if (name != "size" && name != "align" && name != "name") {
+        unexpectedToken(currentToken(), {}, "after 'meta(...)'; only '.size', '.align' and '.name' are supported");
+    }
+    consumeToken();
+    if (name == "name") {
+        if (!inGenericContext) {
+            return makeExpr<StringLiteralExpr>(type.getDisplayName(), location);
+        }
+        auto* sizeofExpr = makeExpr<SizeofExpr>(type, location, /*wantAlign=*/false, /*wantName=*/true);
+        sizeofExpr->pendingGenericNames.assign(activeGenericParamNames.begin(), activeGenericParamNames.end());
+        return sizeofExpr;
     }
     bool wantAlign = name == "align";
-    consumeToken();
     return makeExpr<SizeofExpr>(type, location, wantAlign);
 }
 
@@ -2240,6 +2266,7 @@ void Parser::parseOptionalFunctionBody(FunctionDecl& decl, bool requireBody) {
 /// function-template-decl ::= function-template-proto '{' stmt* '}'
 FunctionTemplate* Parser::parseFunctionTemplate(TypeDecl* receiverTypeDecl, AccessLevel accessLevel, Type type, llvm::StringRef name, Location location) {
     auto decl = parseFunctionTemplateProto(receiverTypeDecl, accessLevel, type, name, location);
+    GenericScopeGuard genericScope(*this, &decl->genericParams);
     decl->functionDecl->body = parseBlock(decl);
     return decl;
 }
@@ -2269,7 +2296,8 @@ Decl* Parser::parseConstructorDecl(TypeDecl& receiverTypeDecl, AccessLevel acces
     auto decl = makeAST<ConstructorDecl>(receiverTypeDecl, std::move(params), accessLevel, location);
     decl->isImplicit = isImplicit;
     if (isGeneric) {
-        auto* functionTemplate = makeAST<FunctionTemplate>(std::move(genericParams), decl, accessLevel);
+       auto* functionTemplate = makeAST<FunctionTemplate>(std::move(genericParams), decl, accessLevel);
+        GenericScopeGuard genericScope(*this, &functionTemplate->genericParams);
         decl->body = parseBlock(functionTemplate);
         return functionTemplate;
     }
@@ -2463,6 +2491,7 @@ TypeDecl* Parser::parseTypeDecl(AstVector<GenericParamDecl>* genericParams, Acce
                                       typeName.location);
     bool hasConstructor = false;
     parse(Token::LeftBrace);
+    GenericScopeGuard genericScope(*this, genericParams);
 
     while (currentToken() != Token::RightBrace) {
         AccessLevel accessLevel = AccessLevel::Default;
@@ -2641,6 +2670,7 @@ EnumDecl* Parser::parseEnumDecl(AstVector<GenericParamDecl>* genericParams, Acce
     if (!currentNamespace.empty()) enumDecl->namespaceName = internString(currentNamespace);
 
     parse(Token::LeftBrace);
+    GenericScopeGuard genericScope(*this, genericParams);
     uint64_t valueCounter = 0;
 
     while (currentToken() != Token::RightBrace) {
