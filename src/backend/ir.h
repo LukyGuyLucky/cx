@@ -354,6 +354,7 @@ struct SizeofInst : Instruction {
     IRType* type; ///< The type whose size is taken.
     IRType* resultType; ///< Type of the size value. Internal uses stay uint64.
     std::string name;
+    bool isAlign = false; ///< Take alignment instead of size.
 
     static bool classof(const Value* v) { return v->kind == ValueKind::SizeofInst; }
 };

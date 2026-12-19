@@ -1372,7 +1372,14 @@ llvm::Value* LLVMGenerator::codegenUnreachable() {
 }
 
 llvm::Value* LLVMGenerator::codegenSizeof(const SizeofInst* inst) {
-    auto* sized = llvm::ConstantExpr::getSizeOf(getLLVMType(inst->type));
+    auto* operandType = getLLVMType(inst->type);
+    llvm::Constant* sized;
+    if (inst->isAlign) {
+        sized = llvm::ConstantInt::get(llvm::Type::getInt64Ty(ctx),
+                                       module->getDataLayout().getABITypeAlign(operandType).value());
+    } else {
+        sized = llvm::ConstantExpr::getSizeOf(operandType);
+    }
     auto* destType = getLLVMType(inst->getType());
     if (sized->getType() == destType) return sized;
     unsigned opcode;

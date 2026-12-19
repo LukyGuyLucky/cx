@@ -44,6 +44,7 @@ struct Token {
         In,
         Interface,
         Is,
+        Meta,
         Namespace,
         Null,
         Private,

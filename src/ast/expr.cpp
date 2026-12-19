@@ -196,8 +196,11 @@ bool Expr::isConstant() const {
         return binaryExpr->op != Token::Assignment && binaryExpr->getLHS().isConstant() && binaryExpr->getRHS().isConstant();
     }
 
-    case ExprKind::SizeofExpr:
-        return llvm::cast<SizeofExpr>(this)->operandType.getSizeInBytes().has_value();
+    case ExprKind::SizeofExpr: {
+        auto* sizeofExpr = llvm::cast<SizeofExpr>(this);
+        if (sizeofExpr->wantAlign) return false;
+        return sizeofExpr->operandType.getSizeInBytes().has_value();
+    }
 
     case ExprKind::CallExpr:
     case ExprKind::IndexExpr:
@@ -282,8 +285,11 @@ bool Expr::isFoldableIntConstant() const {
             return false;
         }
     }
-    case ExprKind::SizeofExpr:
-        return llvm::cast<SizeofExpr>(this)->operandType.getSizeInBytes().has_value();
+    case ExprKind::SizeofExpr: {
+        auto* sizeofExpr = llvm::cast<SizeofExpr>(this);
+        if (sizeofExpr->wantAlign) return false;
+        return sizeofExpr->operandType.getSizeInBytes().has_value();
+    }
     case ExprKind::ImplicitCastExpr: {
         auto* cast = llvm::cast<ImplicitCastExpr>(this);
         return cast->castKind == ImplicitCastExpr::NumericWiden && cast->operand->isFoldableIntConstant();
@@ -639,7 +645,7 @@ Expr* Expr::instantiateImpl(const llvm::StringMap<GenericArg>& genericArgs) cons
     case ExprKind::SizeofExpr: {
         auto* sizeofExpr = llvm::cast<SizeofExpr>(this);
         auto type = sizeofExpr->operandType.resolve(genericArgs);
-        auto* newExpr = makeAST<SizeofExpr>(type, sizeofExpr->location);
+        auto* newExpr = makeAST<SizeofExpr>(type, sizeofExpr->location, sizeofExpr->wantAlign);
         newExpr->endLocation = sizeofExpr->endLocation;
         return newExpr;
     }

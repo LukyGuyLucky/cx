@@ -342,12 +342,13 @@ struct BinaryExpr : CallExpr {
 
 bool isBuiltinOp(Token::Kind op, Type lhs, Type rhs);
 
-/// A compile-time expression returning the size of a given type in bytes, e.g. 'sizeof(int)'.
+/// A compile-time expression returning the size or alignment of a given type, e.g. 'sizeof(int)'.
 struct SizeofExpr : Expr {
-    SizeofExpr(Type operandType, Location location) : Expr(ExprKind::SizeofExpr, location), operandType(operandType) {}
+    SizeofExpr(Type operandType, Location location, bool wantAlign = false)
+        : Expr(ExprKind::SizeofExpr, location), operandType(operandType), wantAlign(wantAlign) {}
     static bool classof(const Expr* e) { return e->kind == ExprKind::SizeofExpr; }
-
     Type operandType;
+    bool wantAlign = false;
 };
 
 /// A member access expression using the dot syntax, such as 'a.b'.

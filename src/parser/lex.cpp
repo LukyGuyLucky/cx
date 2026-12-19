@@ -412,6 +412,7 @@ static const llvm::StringMap<Token::Kind> keywords = {
     {"in", Token::In},
     {"interface", Token::Interface},
     {"is", Token::Is},
+    {"meta", Token::Meta},
     {"namespace", Token::Namespace},
     {"null", Token::Null},
     {"private", Token::Private},

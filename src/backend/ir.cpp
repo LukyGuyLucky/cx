@@ -508,8 +508,10 @@ std::string Value::getName() const {
         llvm_unreachable("unhandled UnreachableInst");
     case ValueKind::ArrayOpInst:
         return llvm::cast<ArrayOpInst>(this)->name;
-    case ValueKind::SizeofInst:
-        return ("sizeof(" + llvm::cast<SizeofInst>(this)->type->getName() + ")").str();
+    case ValueKind::SizeofInst: {
+        auto* inst = llvm::cast<SizeofInst>(this);
+        return ((inst->isAlign ? "alignof(" : "sizeof(") + inst->type->getName() + ")").str();
+    }
     case ValueKind::CheckedArithInst:
         return llvm::cast<CheckedArithInst>(this)->name;
     case ValueKind::ArithOverflowInst:

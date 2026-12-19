@@ -126,6 +126,7 @@ private:
     // `const` is rejected in types; declarators consume a leading `const` themselves.
     Type parseType();
     SizeofExpr* parseSizeofExpr();
+    Expr* parseMetaExpr();
     MemberExpr* parseMemberExpr(Expr* lhs);
     Expr* parseIndexExprOrIndexAssignmentExpr(Expr* base);
     UnwrapExpr* parseUnwrapExpr(Expr* operand);

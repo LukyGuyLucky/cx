@@ -1490,7 +1490,7 @@ Value* IRGenerator::emitBuiltinCast(const CallExpr& expr) {
 Value* IRGenerator::emitSizeofExpr(const SizeofExpr& expr) {
     // The cx type is int by default and adopts a peer numeric type, so the
     // size value is not fixed as uint64.
-    return new SizeofInst{ValueKind::SizeofInst, getIRType(expr.operandType), getIRType(expr.type), ""};
+    return new SizeofInst{ValueKind::SizeofInst, getIRType(expr.operandType), getIRType(expr.type), "", expr.wantAlign};
 }
 
 Value* IRGenerator::emitMemberAccess(Value* baseValue, const FieldDecl* field, const MemberExpr* expr) {

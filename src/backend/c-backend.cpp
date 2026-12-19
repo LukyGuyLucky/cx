@@ -1045,7 +1045,7 @@ void CGenerator::codegenSizeof(const SizeofInst* inst) {
     // peer operand or an explicit conversion decided otherwise.
     stream << "((";
     codegenTypeExpression(stream, inst->getType(), true);
-    stream << ")sizeof(";
+    stream << ")" << (inst->isAlign ? "__alignof__(" : "sizeof(");
     codegenTypeExpression(stream, inst->type, true);
     stream << "))";
 }

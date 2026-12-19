@@ -772,7 +772,10 @@ Type Parser::parseArrayType(Type elementType) {
             hasUnboundName = resolveSizeExprDecls(*sizeExpr, resolutionStack);
         }
         checkArraySizeDivisors(*sizeExpr);
-        if (auto* sizeofExpr = llvm::dyn_cast<SizeofExpr>(sizeExpr); sizeofExpr && !sizeExpr->isFoldableIntConstant()) {
+       if (auto* sizeofExpr = llvm::dyn_cast<SizeofExpr>(sizeExpr); sizeofExpr && !sizeExpr->isFoldableIntConstant()) {
+            if (sizeofExpr->wantAlign) {
+                REPORT_ERROR(sizeExpr->location, "'.align' cannot be used as an array dimension");
+            }
             std::vector<GenericArg> args;
             args.emplace_back(elementType);
             args.emplace_back(Type::getSizeofMarker(sizeofExpr->operandType));
@@ -947,6 +950,27 @@ SizeofExpr* Parser::parseSizeofExpr() {
     auto type = parseType();
     parse(Token::RightParen);
     return makeExpr<SizeofExpr>(type, location);
+}
+
+/// meta-expr ::= 'meta' '(' type ')' '.' 'size'
+Expr* Parser::parseMetaExpr() {
+    ASSERT(currentToken() == Token::Meta);
+    auto location = getCurrentLocation();
+    consumeToken();
+    parse(Token::LeftParen);
+    auto type = parseType();
+    parse(Token::RightParen);
+    parse(Token::Dot);
+    if (currentToken() != Token::Identifier) {
+        unexpectedToken(currentToken(), {}, "after 'meta(...)'; only '.size' and '.align' are supported");
+    }
+    auto name = currentToken().getString();
+    if (name != "size" && name != "align") {
+        unexpectedToken(currentToken(), {}, "after 'meta(...)'; only '.size' and '.align' are supported");
+    }
+    bool wantAlign = name == "align";
+    consumeToken();
+    return makeExpr<SizeofExpr>(type, location, wantAlign);
 }
 
 /// member-expr ::= expr '.' id
@@ -1377,6 +1401,9 @@ Expr* Parser::parsePostfixExpr() {
         break;
     case Token::Sizeof:
         expr = parseSizeofExpr();
+        break;
+    case Token::Meta:
+        expr = parseMetaExpr();
         break;
     case Token::Undefined:
         expr = parseUndefinedLiteral();
