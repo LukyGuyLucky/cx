@@ -265,12 +265,19 @@ bool Expr::isFoldableIntConstant() const {
     case ExprKind::BinaryExpr: {
         auto& binaryExpr = llvm::cast<BinaryExpr>(*this);
         switch (binaryExpr.op) {
-        case Token::Plus:
-        case Token::Minus:
-        case Token::Star:
         case Token::Slash:
         case Token::Modulo:
         case Token::PositiveModulo:
+            // Zero divisor has no value; report non-foldable rather than let
+            // APInt's 64-bit fast path trap on a hardware divide. The recursive
+            // predicate guarantees RHS's own divisors are non-zero, so this
+            // RHS evaluation cannot itself divide by zero.
+            return binaryExpr.getLHS().isFoldableIntConstant() &&
+                   binaryExpr.getRHS().isFoldableIntConstant() &&
+                   !binaryExpr.getRHS().getConstantIntegerValue().isZero();
+        case Token::Plus:
+        case Token::Minus:
+        case Token::Star:
         case Token::And:
         case Token::Or:
         case Token::Xor:
@@ -958,10 +965,13 @@ llvm::APSInt BinaryExpr::getConstantIntegerValue() const {
     case Token::StarSat:
         return wrapOrSaturateToType(lhs * rhs, typeForIntegerFold(*this, getLHS()), /*saturate=*/true);
     case Token::Slash:
+        ASSERT(!rhs.isZero() && "division by zero reached constant folding");
         return lhs / rhs;
     case Token::Modulo:
+        ASSERT(!rhs.isZero() && "modulo by zero reached constant folding");
         return lhs % rhs;
     case Token::PositiveModulo:
+        ASSERT(!rhs.isZero() && "modulo by zero reached constant folding");
         return (lhs % rhs + rhs) % rhs;
     case Token::And:
         return lhs & rhs;

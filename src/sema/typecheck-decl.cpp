@@ -2316,6 +2316,15 @@ static bool isSupportedConstInitializerImpl(const Expr& expr, llvm::SmallPtrSetI
         if (binary.op == Token::AndAnd || binary.op == Token::OrOr) {
             return expr.isFoldableBoolConstant();
         }
+        // A zero divisor leaves the initializer with no value. Reject it here so the
+        // diagnostic lands on the definition instead of the first use of the constant.
+        // Integer guard keeps floating-point division by zero legal (IEEE inf/nan).
+        if ((binary.op == Token::Slash || binary.op == Token::Modulo || binary.op == Token::PositiveModulo)
+            && binary.getRHS().type.isInteger()
+            && binary.getRHS().isFoldableIntConstant()
+            && binary.getRHS().getConstantIntegerValue().isZero()) {
+            return false;
+        }
         switch (binary.op) {
         case Token::Plus:
         case Token::Minus:
