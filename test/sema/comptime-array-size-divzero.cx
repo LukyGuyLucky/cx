@@ -1,0 +1,8 @@
+// RUN: %not %cx -typecheck %s -Wno-unused --error-limit=0 2>&1 | %FileCheck %s
+
+comptime int divide(int a, int b) { return a / b; }
+
+void f() {
+// CHECK: [[@LINE+1]]:9: error: division by zero in array size
+    int[divide(1, 0)] buf;
+}

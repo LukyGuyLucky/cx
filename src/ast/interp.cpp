@@ -30,11 +30,16 @@ thread_local llvm::ArrayRef<llvm::APSInt> comptimeActiveArgs;
 // Parameter names are unique within a function, so the name is a sound key.
 bool comptimeIsParamOf(const Expr& expr, const FunctionDecl& callee) {
     if (expr.kind != ExprKind::VarExpr) return false;
-    auto* decl = llvm::cast<VarExpr>(expr).decl;
-   if (!decl || !llvm::isa<ParamDecl>(*decl)) return false;
-    auto& param = llvm::cast<ParamDecl>(*decl);
+    auto& varExpr = llvm::cast<VarExpr>(expr);
+    // The callee body may not be typechecked yet when the caller is checked, so
+    // `decl` can still be null; the identifier alone identifies the parameter.
+    llvm::StringRef name = varExpr.identifier;
+    if (varExpr.decl) {
+        if (!llvm::isa<ParamDecl>(*varExpr.decl)) return false;
+        name = llvm::cast<ParamDecl>(varExpr.decl)->getName();
+    }
     for (const auto& candidate : callee.getParams()) {
-        if (candidate.getName() == param.getName()) return true;
+        if (candidate.getName() == name) return true;
     }
     return false;
 }
@@ -78,6 +83,9 @@ bool comptimeExprSupported(const Expr& expr, const FunctionDecl& callee) {
         case Token::PlusSat:
         case Token::MinusSat:
         case Token::StarSat:
+        case Token::Slash:
+        case Token::Modulo:
+        case Token::PositiveModulo:
             return comptimeExprSupported(binary.getLHS(), callee) &&
                    comptimeExprSupported(binary.getRHS(), callee);
         default:
@@ -92,6 +100,44 @@ bool comptimeExprSupported(const Expr& expr, const FunctionDecl& callee) {
     default:
         return false;
     }
+}
+
+// True when some divisor reachable from `expr` folds to zero under the
+// currently bound comptime parameters. evaluateCall runs this after binding
+// so its final getConstantIntegerValue() never hits the zero-divisor assert.
+bool hasZeroDivisor(const Expr& expr) {
+    if (auto* binary = llvm::dyn_cast<BinaryExpr>(&expr)) {
+        if (hasZeroDivisor(binary->getLHS()) || hasZeroDivisor(binary->getRHS())) return true;
+        switch (binary->op) {
+        case Token::Slash:
+        case Token::Modulo:
+        case Token::PositiveModulo:
+            return binary->getRHS().isFoldableIntConstant() &&
+                   binary->getRHS().getConstantIntegerValue().isZero();
+        default:
+            return false;
+        }
+    }
+    if (auto* unary = llvm::dyn_cast<UnaryExpr>(&expr)) {
+        return hasZeroDivisor(unary->getOperand());
+    }
+    if (auto* cast = llvm::dyn_cast<ImplicitCastExpr>(&expr)) {
+        return cast->operand && hasZeroDivisor(*cast->operand);
+    }
+    return false;
+}
+
+// Binds `args` just long enough to see whether the body divides by zero.
+bool comptimeBodyHasZeroDivisor(const FunctionDecl& callee, llvm::ArrayRef<llvm::APSInt> args) {
+    const FunctionDecl* savedCallee = comptimeActiveCallee;
+    llvm::ArrayRef<llvm::APSInt> savedArgs = comptimeActiveArgs;
+    comptimeActiveCallee = &callee;
+    comptimeActiveArgs = args;
+    auto* ret = llvm::cast<ReturnStmt>(callee.body->front());
+    bool found = hasZeroDivisor(*ret->value);
+    comptimeActiveCallee = savedCallee;
+    comptimeActiveArgs = savedArgs;
+    return found;
 }
 
 } // namespace
@@ -123,22 +169,52 @@ bool isComptimeCall(const Expr& expr) {
     for (const auto& arg : call.args) {
         if (!arg.value || !arg.value->isFoldableIntConstant()) return false;
     }
+
+    // A zero divisor makes evaluateCall() return nullopt, which the caller
+    // turns into llvm_unreachable. Reject here so the call degrades to
+    // ordinary evaluation instead.
+    llvm::SmallVector<llvm::APSInt, 4> argValues;
+    for (const auto& arg : call.args) argValues.push_back(arg.value->getConstantIntegerValue());
+    if (comptimeBodyHasZeroDivisor(*callee, argValues)) return false;
+
     return true;
 }
 
-std::optional<llvm::APSInt> lookupComptimeParam(const Decl& decl) {
+bool comptimeCallHasZeroDivisor(const Expr& expr) {
+    if (expr.kind != ExprKind::CallExpr) return false;
+    const auto& call = llvm::cast<CallExpr>(expr);
+    if (call.isMethodCall()) return false;
+
+    auto* callee = llvm::dyn_cast_or_null<FunctionDecl>(call.calleeDecl);
+    if (!callee || !callee->isComptime) return false;
+    if (!callee->body || callee->body->size() != 1) return false;
+    auto* ret = llvm::dyn_cast<ReturnStmt>(callee->body->front());
+    if (!ret || !ret->value) return false;
+
+    llvm::SmallVector<llvm::APSInt, 4> argValues;
+    for (const auto& arg : call.args) {
+        if (!arg.value || !arg.value->isFoldableIntConstant()) return false;
+        argValues.push_back(arg.value->getConstantIntegerValue());
+    }
+    return comptimeBodyHasZeroDivisor(*callee, argValues);
+}
+
+std::optional<llvm::APSInt> lookupComptimeParam(llvm::StringRef name) {
     if (!comptimeActiveCallee) return std::nullopt;
-    if (!llvm::isa<ParamDecl>(decl)) return std::nullopt;
-    auto& param = llvm::cast<ParamDecl>(decl);
     size_t index = 0;
     for (const auto& candidate : comptimeActiveCallee->getParams()) {
-        if (candidate.getName() == param.getName()) {
+        if (candidate.getName() == name) {
             if (index < comptimeActiveArgs.size()) return comptimeActiveArgs[index];
             return std::nullopt;
         }
         ++index;
     }
     return std::nullopt;
+}
+
+std::optional<llvm::APSInt> lookupComptimeParam(const Decl& decl) {
+    if (!llvm::isa<ParamDecl>(decl)) return std::nullopt;
+    return lookupComptimeParam(llvm::cast<ParamDecl>(decl).getName());
 }
 
 std::optional<llvm::APSInt> evaluateCall(const FunctionDecl& callee,
@@ -163,6 +239,7 @@ std::optional<llvm::APSInt> evaluateCall(const FunctionDecl& callee,
     comptimeActiveArgs = args;
 
     auto* ret = llvm::cast<ReturnStmt>(callee.body->front());
+    if (hasZeroDivisor(*ret->value)) return std::nullopt;
     return ret->value->getConstantIntegerValue();
 }
 

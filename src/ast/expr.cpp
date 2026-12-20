@@ -369,9 +369,12 @@ bool Expr::isFoldableBoolConstant() const {
 llvm::APSInt Expr::getConstantIntegerValue() const {
     switch (kind) {
     case ExprKind::VarExpr: {
-        auto* decl = llvm::cast<VarExpr>(this)->decl;
+        auto& varExpr = llvm::cast<VarExpr>(*this);
+        auto* decl = varExpr.decl;
         if (decl) {
             if (auto bound = lookupComptimeParam(*decl)) return *bound;
+        } else if (auto bound = lookupComptimeParam(varExpr.identifier)) {
+            return *bound;
         }
         if (auto* varDecl = llvm::dyn_cast_or_null<VarDecl>(decl)) {
             if (varDecl->isConst && varDecl->initializer) {
@@ -1051,5 +1054,12 @@ void cx::checkArraySizeDivisors(const Expr& expr) {
         }
     } else if (auto* unaryExpr = llvm::dyn_cast<UnaryExpr>(&expr)) {
         checkArraySizeDivisors(unaryExpr->getOperand());
+    } else if (auto* callExpr = llvm::dyn_cast<CallExpr>(&expr)) {
+        for (const auto& arg : callExpr->args) {
+            if (arg.value) checkArraySizeDivisors(*arg.value);
+        }
+        if (comptimeCallHasZeroDivisor(*callExpr)) {
+            ERROR_RANGE(getExprRangeStart(*callExpr), callExpr->endLocation, "division by zero in array size");
+        }
     }
 }

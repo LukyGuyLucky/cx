@@ -1,16 +1,10 @@
-// RUN: %not %cx -typecheck %s --error-limit=0 2>&1 | %FileCheck %s
+﻿// RUN: %not %cx -typecheck %s --error-limit=0 2>&1 | %FileCheck %s
 
-// Function-like macros, casts, and empty macros are not imported; using them
-// is an error, but importing the header succeeds.
+// Macros whose bodies cx cannot evaluate while importing C headers stay
+// unusable; referencing them is an error, but importing the header succeeds.
 import "inputs/c-macros.h";
 
 void main() {
-    // CHECK: [[@LINE+3]]:11: error: unknown identifier 'FUNC_LIKE'
-    // CHECK: {{.*}}c-macros.h:48:9: note: 'FUNC_LIKE' is a function-like macro, which is not imported
-    // CHECK-NEXT: #define FUNC_LIKE(a, b) ((a) + (b))
-    print(FUNC_LIKE(1, 2));
-    // CHECK: [[@LINE+1]]:11: error: unknown identifier 'CAST'
-    print(CAST);
     // CHECK: [[@LINE+1]]:11: error: unknown identifier 'EMPTY'
     print(EMPTY);
     // CHECK: [[@LINE+1]]:11: error: unknown identifier 'DIV_ZERO'
@@ -27,8 +21,6 @@ void main() {
     print(UNKNOWN_REF);
     // CHECK: [[@LINE+1]]:11: error: unknown identifier 'TERNARY'
     print(TERNARY);
-    // CHECK: [[@LINE+1]]:11: error: unknown identifier 'WITH_SIZEOF'
-    print(WITH_SIZEOF);
     // CHECK: [[@LINE+1]]:11: error: unknown identifier 'FLOAT_MOD'
     print(FLOAT_MOD);
     // CHECK: [[@LINE+1]]:11: error: unknown identifier 'FLOAT_SHIFT'
@@ -37,11 +29,9 @@ void main() {
     print(FLOAT_BITAND);
     // CHECK: [[@LINE+1]]:11: error: unknown identifier 'STR_EXPR'
     print(STR_EXPR);
-    // CHECK: [[@LINE+1]]:11: error: unknown identifier 'PAREN_STR'
-    print(PAREN_STR);
     // CHECK: [[@LINE+1]]:11: error: unknown identifier 'BARE_BUILTIN'
     print(BARE_BUILTIN);
-    // Type position gets the hint too.
+    // A function-like macro is not a type even though its call form expands.
     // CHECK: [[@LINE+3]]:5: error: unknown type 'FUNC_LIKE'
     // CHECK: {{.*}}c-macros.h:48:9: note: 'FUNC_LIKE' is a function-like macro, which is not imported
     // CHECK-NEXT: #define FUNC_LIKE(a, b) ((a) + (b))

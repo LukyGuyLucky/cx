@@ -1,0 +1,14 @@
+﻿// RUN: %cx run %s 2>&1 | %FileCheck %s
+
+// Macros whose bodies fold to a constant are usable after import, both in
+// object-like form and in function-like call form.
+import "inputs/c-macros.h";
+
+void main() {
+    print(CAST); print("|");
+    print(WITH_SIZEOF); print("|");
+    print(PAREN_STR); print("|");
+    print(FUNC_LIKE(1, 2)); print("|");
+    print(FUNC_LIKE(100, 200));
+    // CHECK: 3|4|hi|3|300
+}

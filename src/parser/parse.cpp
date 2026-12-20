@@ -666,9 +666,10 @@ bool Parser::resolveSizeExprDecls(Expr& expr, std::vector<VarDecl*>& resolutionS
     // every VarExpr unconditionally, so these bindings never leak into
     // typechecking. Revisiting a constant on the current path is a genuine
     // cycle, reported here since the constant folder itself has no cycle guard.
-    // Returns whether any name stayed unbound: it may be a generic parameter
-    // declared later in '<...>' (a return type parses before its parameter
-    // list), in which case the size defers to sema instead of erroring here.
+    // Returns whether the size needs sema: either a name stayed unbound (it may
+    // be a generic parameter declared later in '<...>', since a return type
+    // parses before its parameter list), or the expression contains a call
+    // whose callee is only known after name resolution.
     if (auto* varExpr = llvm::dyn_cast<VarExpr>(&expr)) {
         if (!varExpr->decl) {
             auto found = currentModule->symbolTable.findInTopLevelScope(varExpr->identifier);
@@ -712,6 +713,14 @@ bool Parser::resolveSizeExprDecls(Expr& expr, std::vector<VarDecl*>& resolutionS
         bool then = resolveSizeExprDecls(*ifExpr->thenExpr, resolutionStack);
         bool else_ = resolveSizeExprDecls(*ifExpr->elseExpr, resolutionStack);
         return condition || then || else_;
+    }
+    if (auto* callExpr = llvm::dyn_cast<CallExpr>(&expr)) {
+        // Whether a call folds depends on the callee, which sema resolves; defer
+        // the size there. Names in the arguments still bind on the way down.
+        for (auto& arg : callExpr->args) {
+            if (arg.value) resolveSizeExprDecls(*arg.value, resolutionStack);
+        }
+        return true;
     }
     return false;
 }
