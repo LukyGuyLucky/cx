@@ -228,6 +228,33 @@ static void bindArraySizeNames(Typechecker& checker, Expr& expr, Module* homeMod
         bindArraySizeNames(checker, *ifExpr->elseExpr, homeModule);
         return;
     }
+    if (auto* callExpr = llvm::dyn_cast<CallExpr>(&expr)) {
+        // A comptime call must resolve its callee before folding: instantiate()
+        // clones the CallExpr without copying calleeDecl, so it starts null.
+        if (!callExpr->calleeDecl) {
+            if (auto* calleeVar = llvm::dyn_cast<VarExpr>(callExpr->callee)) {
+                Decl* decl = nullptr;
+                try {
+                    llvm::SaveAndRestore suppress(checker.suppressEnsureSignature, true);
+                    if (checker.checkingFunctionSignature) {
+                        decl = findSizeDeclInSignature(checker, calleeVar->identifier, calleeVar->location, homeModule);
+                    } else {
+                        decl = checker.tryFindDecl(calleeVar->identifier, calleeVar->location);
+                    }
+                } catch (const CompileError&) {
+                    return;
+                }
+                if (auto* funcDecl = llvm::dyn_cast_or_null<FunctionDecl>(decl)) {
+                    callExpr->calleeDecl = funcDecl;
+                    checker.markReferenced(funcDecl);
+                }
+            }
+        }
+        for (auto& arg : callExpr->args) {
+            if (arg.value) bindArraySizeNames(checker, *arg.value, homeModule);
+        }
+        return;
+    }
 }
 
 Type Typechecker::resolveArraySize(Expr& sizeExpr, Type elementType, Location location, Location endLocation, Module* homeModule) {

@@ -1,4 +1,5 @@
 #include "expr.h"
+#include "interp.h"
 #pragma warning(push, 0)
 #include <llvm/ADT/STLExtras.h>
 #include <llvm/ADT/SmallPtrSet.h>
@@ -290,6 +291,8 @@ bool Expr::isFoldableIntConstant() const {
         if (sizeofExpr->wantAlign || sizeofExpr->wantName) return false;
         return sizeofExpr->operandType.getSizeInBytes().has_value();
     }
+    case ExprKind::CallExpr:
+        return isComptimeCall(*this);
     case ExprKind::ImplicitCastExpr: {
         auto* cast = llvm::cast<ImplicitCastExpr>(this);
         return cast->castKind == ImplicitCastExpr::NumericWiden && cast->operand->isFoldableIntConstant();
@@ -402,6 +405,17 @@ llvm::APSInt Expr::getConstantIntegerValue() const {
     case ExprKind::SwitchExpr:
         // Not folded even when constant; codegen always emits branches.
         llvm_unreachable("not a constant integer");
+    
+    case ExprKind::CallExpr: {
+        auto& call = llvm::cast<CallExpr>(*this);
+        auto* callee = llvm::dyn_cast_or_null<FunctionDecl>(call.calleeDecl);
+        if (!callee) llvm_unreachable("not a constant integer");
+        llvm::SmallVector<llvm::APSInt, 4> args;
+        for (const auto& arg : call.args)
+            args.push_back(arg.value->getConstantIntegerValue());
+        if (auto result = evaluateCall(*callee, args)) return *result;
+        llvm_unreachable("not a constant integer");
+    }
     default:
         llvm_unreachable("not a constant integer");
     }
