@@ -28,6 +28,7 @@ struct Token {
         InterpEnd,
         Break,
         Case,
+        Comptime,
         Const,
         Continue,
         Default,

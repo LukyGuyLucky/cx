@@ -396,6 +396,7 @@ end:
 static const llvm::StringMap<Token::Kind> keywords = {
     {"break", Token::Break},
     {"case", Token::Case},
+    {"comptime", Token::Comptime},
     {"const", Token::Const},
     {"continue", Token::Continue},
     {"default", Token::Default},

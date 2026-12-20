@@ -11,6 +11,7 @@
 #pragma warning(pop)
 #include "../ast/arena.h"
 #include "../ast/ast.h"
+#include "../ast/interp.h"
 #include "../ast/module.h"
 #include "../build/dependencies.h"
 #include "../driver/driver.h"
@@ -1859,7 +1860,12 @@ void Typechecker::typecheckFunctionDecl(FunctionDecl& decl) {
                 REPORT_ERROR_RANGE(decl.getLocation(), getIdentifierEndLocation(decl), "'" << decl.getName() << "' is missing a return statement");
             }
         }
-
+	
+	if (decl.isComptime && errors == errorsBefore && !isComptimeBodySupported(decl)) {
+            REPORT_ERROR_RANGE(decl.getLocation(), getIdentifierEndLocation(decl),
+                               "unsupported comptime function body; expected a single 'return' of integer literals, parameters, or supported arithmetic");
+        }
+	
         // Don't warn about unused variables in the standard library or after errors.
         if (errors == errorsBefore && decl.getModule()->name != "std" && !options.noUnusedWarnings) {
             for (auto* varDecl : localVarDecls) {

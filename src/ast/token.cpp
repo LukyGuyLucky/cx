@@ -1,4 +1,4 @@
-#include "token.h"
+﻿#include "token.h"
 #include <cerrno>
 #include <ostream>
 #pragma warning(push, 0)
@@ -339,6 +339,7 @@ const char* cx::toString(Token::Kind tokenKind) {
         "interpolation end",
         "break",
         "case",
+        "comptime",
         "const",
         "continue",
         "default",

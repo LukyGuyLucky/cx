@@ -17,7 +17,7 @@ import tempfile
 from pathlib import Path
 
 POSITIVE = """\
-int one() { return 42; }
+comptime int one() { return 42; }
 
 void main() {
     int[one()] buf;
@@ -27,7 +27,7 @@ void main() {
 """
 
 OVERFLOW = """\
-int one() { return 42; }
+comptime int one() { return 42; }
 
 void main() {
     int[one()] buf;

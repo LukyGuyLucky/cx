@@ -2994,6 +2994,8 @@ Decl* Parser::parseTopLevelDecl(bool addToSymbolTable) {
     Location checksLocation;
     bool isDiscardableResult = false;
     Location discardableResultLocation;
+    bool isComptime = false;
+    Location comptimeLocation;
     Decl* decl = nullptr;
 
 start:
@@ -3004,6 +3006,12 @@ start:
     }
 
     switch (currentToken()) {
+    case Token::Comptime:
+        if (isComptime) ERROR_CURRENT_TOKEN("duplicate 'comptime' marker");
+        isComptime = true;
+        comptimeLocation = getCurrentLocation();
+        consumeToken();
+        goto start;
     case Token::Private:
         parsePrivateSpecifier(accessLevel);
         goto start;
@@ -3014,6 +3022,10 @@ start:
     case Token::Implicit:
         ERROR_CURRENT_TOKEN(implicitMemberOnly);
     case Token::Extern:
+        if (isComptime) {
+            ERROR_RANGE(comptimeLocation, getIdentifierEndLocation(comptimeLocation, "comptime"),
+                        "comptime functions cannot be extern");
+        }
         rejectMisplacedDeclAttributes(isTest, isManuallyDestroy, manuallyDestroyLocation, disabledChecks, checksLocation, "test functions must have a body",
                                       "only functions with bodies can disable safety checks");
         consumeToken();
@@ -3033,6 +3045,10 @@ start:
     case Token::Struct:
     case Token::Union:
     case Token::Interface:
+        if (isComptime) {
+            ERROR_RANGE(comptimeLocation, getIdentifierEndLocation(comptimeLocation, "comptime"),
+                        "only functions can be marked comptime");
+        }
         rejectMisplacedDeclAttributes(isTest, isManuallyDestroy, manuallyDestroyLocation, disabledChecks, checksLocation);
         rejectMisplacedDiscardableResult(isDiscardableResult, discardableResultLocation);
         if (lookAhead(2) == Token::Less) {
@@ -3069,6 +3085,10 @@ start:
         ERROR_CURRENT_TOKEN("namespace declaration must be the first declaration in the file");
     case Token::Var:
     case Token::Const:
+        if (isComptime) {
+            ERROR_RANGE(comptimeLocation, getIdentifierEndLocation(comptimeLocation, "comptime"),
+                        "comptime variables are not supported yet");
+        }
         rejectMisplacedDeclAttributes(isTest, isManuallyDestroy, manuallyDestroyLocation, disabledChecks, checksLocation);
         // `const Type ...` goes to parseTopLevelFunctionOrVariable, which handles
         // the leading const itself (rejecting const functions with a dedicated error).
@@ -3102,6 +3122,17 @@ start:
                 functionTemplate->functionDecl->isTest = true;
             } else {
                 ERROR_RANGE(decl->getLocation(), getIdentifierEndLocation(*decl), "only functions can be marked as tests");
+            }
+        }
+	if (isComptime) {
+            if (auto* functionDecl = llvm::dyn_cast<FunctionDecl>(decl)) {
+                functionDecl->isComptime = true;
+            } else if (llvm::isa<FunctionTemplate>(decl)) {
+                ERROR_RANGE(comptimeLocation, getIdentifierEndLocation(comptimeLocation, "comptime"),
+                            "comptime functions cannot be generic");
+            } else {
+                ERROR_RANGE(comptimeLocation, getIdentifierEndLocation(comptimeLocation, "comptime"),
+                            "only functions can be marked comptime");
             }
         }
         applyFunctionChecks(decl, disabledChecks, checksLocation);

@@ -234,6 +234,8 @@ bool Expr::isFoldableIntConstant() const {
     case ExprKind::VarExpr: {
         // Unresolved references (e.g. array bounds examined during parsing) are never constant.
         auto* decl = llvm::cast<VarExpr>(this)->decl;
+        // Inside a comptime call a parameter folds to its bound argument.
+        if (decl && lookupComptimeParam(*decl)) return true;
         auto* varDecl = decl ? llvm::dyn_cast<VarDecl>(decl) : nullptr;
         if (!varDecl || !varDecl->isConst || !varDecl->initializer) return false;
         FoldingQuery query(varDecl);
@@ -359,13 +361,18 @@ bool Expr::isFoldableBoolConstant() const {
 
 llvm::APSInt Expr::getConstantIntegerValue() const {
     switch (kind) {
-    case ExprKind::VarExpr:
-        if (auto* varDecl = llvm::dyn_cast<VarDecl>(llvm::cast<VarExpr>(this)->decl)) {
+    case ExprKind::VarExpr: {
+        auto* decl = llvm::cast<VarExpr>(this)->decl;
+        if (decl) {
+            if (auto bound = lookupComptimeParam(*decl)) return *bound;
+        }
+        if (auto* varDecl = llvm::dyn_cast_or_null<VarDecl>(decl)) {
             if (varDecl->isConst && varDecl->initializer) {
                 return varDecl->initializer->getConstantIntegerValue();
             }
         }
         llvm_unreachable("not a constant integer");
+    }
     case ExprKind::MemberExpr: {
         const Expr* target = getConstantMemberTarget(*llvm::cast<MemberExpr>(this));
         if (target) return target->getConstantIntegerValue();

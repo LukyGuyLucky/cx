@@ -223,7 +223,10 @@ struct FunctionDecl : Decl {
     Module& module;
     bool isPackInstantiation = false;
     // Set by the `test` marker; collected and run by `cx test`.
-    bool isTest = false;
+   bool isTest = false;
+    // Set by the `comptime` marker; the function body may be evaluated at
+    // compile time in constant-expression contexts.
+    bool isComptime = false;
     // Set by `@discardableResult`; calls may ignore the return value without
     // an unused-result warning.
     bool isDiscardableResult = false;
