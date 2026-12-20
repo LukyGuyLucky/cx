@@ -89,3 +89,8 @@ website/langs-data.json
 # Local scratch probes (never commit)
 _p_*.cx
 _probe_*.cx
+
+tmp_*
+_mini*.h
+*.bak
+probe-report.txt
