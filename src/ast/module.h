@@ -240,6 +240,10 @@ public:
     std::vector<SourceFile> sourceFiles;
     bool isCHeaderImport = false;
     bool isCxxHeaderImport = false;
+	// Set when an imported C header defines a function body. The LLVM backend
+	// imports headers as declarations only, so the driver falls back to the C
+	// backend, which emits the #include and lets the C compiler see the body.
+	bool cHeaderHasFunctionBodies = false;
     SymbolTable symbolTable;
     std::vector<std::unique_ptr<llvm::MemoryBuffer>> fileBuffers;
     // Function-like C macros, which are not imported, by name with their

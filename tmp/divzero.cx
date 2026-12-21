@@ -1,0 +1,5 @@
+﻿comptime int divide(int a, int b) { return a / b; }
+
+void f() {
+    int[divide(1, 0)] buf;
+}

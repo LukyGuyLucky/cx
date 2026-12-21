@@ -1,0 +1,2 @@
+﻿const N = 6 / 2;
+void main() { int[N] buf; }

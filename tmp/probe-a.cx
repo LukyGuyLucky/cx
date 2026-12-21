@@ -1,0 +1,7 @@
+﻿import "../test/misc/inputs/c-macros.h";
+
+void main() {
+    print(CAST);
+    print(WITH_SIZEOF);
+    print(PAREN_STR);
+}

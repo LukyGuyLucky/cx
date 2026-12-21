@@ -1,0 +1,8 @@
+comptime int add(int a, int b) { return a + b; }
+comptime int div(int a, int b) { return a / b; }
+
+const A = add(1, 2);
+const B = div(8, 2);
+const C = div(1, 0);
+
+void main() { }

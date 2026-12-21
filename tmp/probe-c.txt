@@ -1,0 +1,3 @@
+tmp\probe-c.cx:4:9: warning: unused variable 'x'; prefix with '_' to suppress
+    int x = FUNC_LIKE(1, 2);
+        ~

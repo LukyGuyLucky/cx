@@ -635,6 +635,7 @@ struct CToCxConverter final : clang::ASTConsumer {
     }
 
     bool HandleTopLevelDecl(clang::DeclGroupRef declGroup) override {
+	    
         std::vector<clang::Decl*> pending(declGroup.begin(), declGroup.end());
         for (size_t i = 0; i < pending.size(); ++i) {
             clang::Decl* decl = pending[i];
@@ -663,6 +664,11 @@ struct CToCxConverter final : clang::ASTConsumer {
                     }
                     if (skipIfUnsupportedScalar(clangDecl.getType(), clangDecl.getNameAsString(), toCx(clangDecl.getLocation()))) break;
                     auto functionDecl = toCx(clangDecl);
+		    
+		    
+		    
+		    
+		    if (clangDecl.hasBody()) module.cHeaderHasFunctionBodies = true;
                     if (conversionFailed) {
                         countSkippedCxxDecl(clangDecl);
                         break;
@@ -1995,7 +2001,7 @@ bool cx::importCHeader(SourceFile& importer, ImportDecl& importDecl, Typechecker
     auto fileID = ci.getSourceManager().createFileID(*fileEntry, clang::SourceLocation(), clang::SrcMgr::C_System);
     ci.getSourceManager().setMainFileID(fileID);
     ci.getDiagnosticClient().BeginSourceFile(ci.getLangOpts(), &ci.getPreprocessor());
-    clang::ParseAST(ci.getPreprocessor(), &ci.getASTConsumer(), ci.getASTContext(), false, clang::TU_Complete, nullptr, /*SkipFunctionBodies*/ true);
+    clang::ParseAST(ci.getPreprocessor(), &ci.getASTConsumer(), ci.getASTContext(), false, clang::TU_Complete, nullptr, /*SkipFunctionBodies*/ false);
     macroImporterPtr->flushPendingCompounds();
     ci.getDiagnosticClient().EndSourceFile();
 

@@ -697,8 +697,27 @@ int cx::buildModule(Module& mainModule, BuildParams buildParams) {
         }
         return false;
     };
+    
+    
+    // The LLVM backend sees C headers as declarations only; a header that defines
+	// function bodies needs the C backend, which emits the #include verbatim.
+	
+    
+        Backend effectiveBackend = backend.getValue();
+	if (effectiveBackend == Backend::LLVM) {
+	    for (auto* importedModule : Module::getAllImportedModules()) {
+		if (importedModule->cHeaderHasFunctionBodies) {
+		    llvm::errs() << "warning: imported C header defines function bodies; "
+				    "using the C backend\n";
+		    effectiveBackend = Backend::C;
+		    break;
+		}
+	    }
+	}
 
-    switch (backend.getValue()) {
+
+    
+    switch (effectiveBackend) {
     case Backend::C: {
         CGenerator cGen(cDispatch);
         for (auto* irModule : irGenerator.generatedModules) {

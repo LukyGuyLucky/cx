@@ -1,0 +1,45 @@
+--- a/src/typecheck.cpp
++++ b/src/typecheck.cpp
+@@ -118,6 +118,36 @@ static std::error_code importModuleSourcesInDirectoryRecursively(llvm::StringRef
+     return error;
+ }
+
++/// 解析内置 prelude：把它作为一份“虚拟源文件”挂到 std 模块上。
++///
++/// 为什么挂在 std 而不是独立模块：
++///  - findDecls 的 std 那一路（symbolTable）自动覆盖，无需新增查找路径；
++///  - getAllImportedModules 的 std 前置排序已经保证 getFunction 的模块归属正确；
++///  - 生命周期随 std，deleteModules / resetImportedModules 自动回收，零额外状态。
++///
++/// 为什么放在 typecheckModule 之前：Parser::parse() 只填 sourceFiles 与
++/// topLevelDecls，符号注册发生在随后的 typecheckModule 里。prelude 必须先入列。
++///
++/// 幂等：调用方仅在 std 首次加载时走到这里（importModule 开头的缓存命中会提前
++/// return），这里再加一道 sourceFiles 判空保护，防止重复注入。
++static void parseBuiltinPrelude(Module& module) {
++    for (const auto& sourceFile : module.sourceFiles) {
++        if (sourceFile.filePath == kPreludeFileName) return;  // 已注入
++    }
++    // 源码必须是堆拷贝：MemoryBuffer identifier 需要指向稳定存储，
++    // Lexer 用它填充 Location.file，setDeclContext 再用它匹配 filePath。
++    auto buffer = llvm::MemoryBuffer::getMemBufferCopy(kPreludeSource, kPreludeFileName);
++    module.fileBuffers.push_back(std::move(buffer));
++    Parser parser(module.fileBuffers.back()->getMemBufferRef(), module, options);
++    parser.parse();
++}
++
+ /// ... (原有 importModule 注释保持不变)
+ llvm::ErrorOr<const Module&> Typechecker::importModule(SourceFile* importer, llvm::StringRef moduleName) {
+     if (Module* cached = Module::findImportedModule(moduleName)) {
+@@ -158,6 +188,11 @@ llvm::ErrorOr<const Module&> Typechecker::importModule(SourceFile* importer, llv
+ done:
+     if (error) return error;
+     if (importer) importer->addImportedModule(module);
++    // std 首次加载时顺带解析内置 prelude。必须早于下面的 typecheckModule，
++    // 否则 prelude 的声明不会进入 symbolTable，跨模块查找不到。
++    if (module->name == "std") {
++        parseBuiltinPrelude(*module);
++    }
+     Module::registerImportedModule(module->name, module);
+     typecheckModule(*module, *packageOptions, false);
+     ownedModule.release();

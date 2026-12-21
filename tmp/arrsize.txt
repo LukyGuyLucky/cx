@@ -1,0 +1,21 @@
+test\sema\const-array-size-errors.cx:5:1: error: array size must be a constant integer expression
+uint8[M] a = undefined;
+~~~~~~~~
+test\sema\const-array-size-errors.cx:13:5: error: array size must be a constant integer expression
+    uint8[N] c = undefined;
+    ~~~~~~~~
+test\sema\const-array-size-errors.cx:18:5: error: array size must be a constant integer expression
+    uint8[Nope] u = undefined;
+    ~~~~~~~~~~~
+test\sema\const-array-size-errors.cx:23:11: error: array size must be a constant integer expression
+    uint8[N / 0] v = undefined;
+          ~~~~~
+test\sema\const-array-size-errors.cx:28:11: error: array size must be non-negative
+    uint8[1 - N] w = undefined;
+          ~~~~~
+test\sema\const-array-size-errors.cx:36:21: error: redefinition of 'Q'
+uint8[Q] shadow<int Q>(int x) {
+                    ^
+test\sema\const-array-size-errors.cx:31:7: note: previous definition here
+const Q = 8;
+      ^

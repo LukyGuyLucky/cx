@@ -1,0 +1,5 @@
+﻿import "../test/misc/inputs/c-macros.h";
+
+void main() {
+    int x = FUNC_LIKE(1, 2);
+}

@@ -1,0 +1,10 @@
+﻿// Built-in prelude, injected into the std module at import time.
+// Only function declarations belong here: the C backend emits functions
+// lazily and deduplicates them across modules, so an unused function costs
+// nothing beyond parsing.
+//
+// Prefix every name with __cx_ to avoid colliding with std.
+
+fn cx_preludeProbe() -> int32 {
+    return 42;
+}

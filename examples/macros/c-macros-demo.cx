@@ -1,0 +1,24 @@
+// Capability demo. Run: cx run tmp\macro_demo.cx
+import "../test/misc/inputs/c-macros.h";
+
+void main() {
+    print("--- object-like macros: folded at import ---\n");
+    print("CAST        = "); print(CAST);        print("\n");
+    print("WITH_SIZEOF = "); print(WITH_SIZEOF); print("\n");
+    print("PAREN_STR   = "); print(PAREN_STR);   print("\n");
+
+    print("--- function-like macros: expanded at call site ---\n");
+    print("FUNC_LIKE(1, 2)     = "); print(FUNC_LIKE(1, 2));     print("\n");
+    print("FUNC_LIKE(100, 200) = "); print(FUNC_LIKE(100, 200)); print("\n");
+
+    print("--- macro in macro ---\n");
+    print("FUNC_LIKE(CAST, 1)  = "); print(FUNC_LIKE(CAST, 1));  print("\n");
+
+    print("--- C macro as array length (comptime) ---\n");
+    int[CAST] arr;
+    arr[0] = 7;
+    arr[1] = 8;
+    arr[2] = 9;
+    print("arr[0] = "); print(arr[0]); print("\n");
+    print("arr[2] = "); print(arr[2]); print("\n");
+}
