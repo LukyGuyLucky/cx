@@ -67,6 +67,7 @@ bool comptimeIsParamOf(const Expr& expr, const FunctionDecl& callee) {
 }
 
 bool comptimeConditionSupported(const Expr& expr, const FunctionDecl& callee);
+
 bool comptimeBodyHasZeroDivisor(const FunctionDecl& callee, llvm::ArrayRef<llvm::APSInt> args);
 
 // Structural whitelist for the interpreter. Division and shifts are excluded
@@ -223,18 +224,64 @@ bool comptimeSameCall(const FunctionDecl& callee, llvm::ArrayRef<llvm::APSInt> a
 
 
 
-// True when some divisor reachable from `expr` folds to zero under the
-// currently bound comptime parameters. evaluateCall runs this after binding
-// so its final getConstantIntegerValue() never hits the zero-divisor assert.
+// Folds an integer that may be a literal, a comptime parameter, or a local
+// already bound in the active frame. Returns nullopt when none applies, so
+// non-comptime paths degrade to "no divisor known" rather than trapping.
+std::optional<llvm::APSInt> tryFoldComptimeInt(const Expr& expr) {
+    if (expr.isFoldableIntConstant()) return expr.getConstantIntegerValue();
+    if (auto* var = llvm::dyn_cast<VarExpr>(&expr)) {
+        return lookupComptimeParam(var->identifier);
+    }
+    if (auto* cast = llvm::dyn_cast<ImplicitCastExpr>(&expr)) {
+        if (cast->operand) return tryFoldComptimeInt(*cast->operand);
+    }
+    if (auto* bin = llvm::dyn_cast<BinaryExpr>(&expr)) {
+        auto lhs = tryFoldComptimeInt(bin->getLHS());
+        auto rhs = tryFoldComptimeInt(bin->getRHS());
+        if (!lhs || !rhs) return std::nullopt;
+        unsigned width = std::max(lhs->getBitWidth(), rhs->getBitWidth());
+        llvm::APSInt a = lhs->extend(width);
+        llvm::APSInt b = rhs->extend(width);
+        switch (bin->op) {
+        case Token::Plus:  return a + b;
+        case Token::Minus: return a - b;
+        case Token::Star:  return a * b;
+        case Token::Slash:
+            if (b.isZero()) return std::nullopt;
+            return std::optional<llvm::APSInt>(a / b);
+        case Token::Modulo:
+        case Token::PositiveModulo:
+            if (b.isZero()) return std::nullopt;
+            return std::optional<llvm::APSInt>(a % b);
+        default:
+            return std::nullopt;
+        }
+    }
+    if (auto* call = llvm::dyn_cast<CallExpr>(&expr)) {
+        auto* callee = llvm::dyn_cast_or_null<FunctionDecl>(call->calleeDecl);
+        if (!callee || !callee->isComptime) return std::nullopt;
+        llvm::SmallVector<llvm::APSInt, 4> values;
+        for (const auto& arg : call->args) {
+            if (!arg.value) return std::nullopt;
+            auto v = tryFoldComptimeInt(*arg.value);
+            if (!v) return std::nullopt;
+            values.push_back(*v);
+        }
+        return evaluateCall(*callee, values);
+    }
+    return std::nullopt;
+}
+
 bool hasZeroDivisor(const Expr& expr) {
     if (auto* binary = llvm::dyn_cast<BinaryExpr>(&expr)) {
         if (hasZeroDivisor(binary->getLHS()) || hasZeroDivisor(binary->getRHS())) return true;
         switch (binary->op) {
         case Token::Slash:
         case Token::Modulo:
-        case Token::PositiveModulo:
-            return binary->getRHS().isFoldableIntConstant() &&
-                   binary->getRHS().getConstantIntegerValue().isZero();
+        case Token::PositiveModulo: {
+            auto rhs = tryFoldComptimeInt(binary->getRHS());
+            return rhs && rhs->isZero();
+        }
         default:
             return false;
         }
@@ -245,11 +292,24 @@ bool hasZeroDivisor(const Expr& expr) {
     if (auto* cast = llvm::dyn_cast<ImplicitCastExpr>(&expr)) {
         return cast->operand && hasZeroDivisor(*cast->operand);
     }
-    
+
     if (auto* call = llvm::dyn_cast<CallExpr>(&expr)) {
         auto* called = llvm::dyn_cast_or_null<FunctionDecl>(call->calleeDecl);
-        if (!called || !called->body || called->body->size() != 1) return true;
-        if (!llvm::isa<ReturnStmt>(called->body->front())) return true;
+        if (!called || !called->body || called->body->empty()) return true;
+        bool sawReturn = false;
+        for (Stmt* s : *called->body) {
+            if (llvm::isa<VarStmt>(s)) {
+                if (sawReturn) return true;
+                continue;
+            }
+            if (llvm::isa<ReturnStmt>(s)) {
+                if (sawReturn) return true;
+                sawReturn = true;
+                continue;
+            }
+            return true;
+        }
+        if (!sawReturn) return true;
         llvm::SmallVector<llvm::APSInt, 4> values;
         for (const auto& arg : call->args) {
             if (!arg.value || !arg.value->isFoldableIntConstant()) return true;
@@ -261,40 +321,51 @@ bool hasZeroDivisor(const Expr& expr) {
         comptimeZeroDivisorStack.pop_back();
         return found;
     }
-    
-    if (auto* ifExpr = llvm::dyn_cast<IfExpr>(&expr)) {
-        // Both arms are inspected even though only one runs: the guard must be
-        // conservative, same as it treats both sides of a binary operator.
-        return hasZeroDivisor(*ifExpr->condition) ||
-               hasZeroDivisor(*ifExpr->thenExpr) ||
-               hasZeroDivisor(*ifExpr->elseExpr);
-    }
-    return false;
+	return false;
 }
-
-
 // Binds `args` just long enough to see whether the body divides by zero.
+//
+// Locals are bound in declaration order and become visible to later
+// initializers, mirroring evaluateCall. Without this, `int z = 0; return x / z;`
+// passes the pre-scan and traps inside APInt division.
 bool comptimeBodyHasZeroDivisor(const FunctionDecl& callee, llvm::ArrayRef<llvm::APSInt> args) {
     if (!callee.body || callee.body->empty()) return false;
+
     const FunctionDecl* savedCallee = comptimeActiveCallee;
     llvm::ArrayRef<llvm::APSInt> savedArgs = comptimeActiveArgs;
+    ComptimeLocals* savedLocals = comptimeActiveLocals;
+    struct Restore {
+        const FunctionDecl* callee;
+        llvm::ArrayRef<llvm::APSInt> args;
+        ComptimeLocals* locals;
+        ~Restore() {
+            comptimeActiveCallee = callee;
+            comptimeActiveArgs = args;
+            comptimeActiveLocals = locals;
+        }
+    } restore{savedCallee, savedArgs, savedLocals};
+
     comptimeActiveCallee = &callee;
     comptimeActiveArgs = args;
-    bool found = false;
+    ComptimeLocals locals;
+    comptimeActiveLocals = &locals;
+
     for (Stmt* stmt : *callee.body) {
         if (auto* varStmt = llvm::dyn_cast<VarStmt>(stmt)) {
             for (const VarDecl* decl : varStmt->decls) {
-                if (decl->initializer && hasZeroDivisor(*decl->initializer)) found = true;
+                if (!decl->initializer) return true;
+                if (hasZeroDivisor(*decl->initializer)) return true;
+                auto value = tryFoldComptimeInt(*decl->initializer);
+                if (!value) return true;
+                locals.emplace_back(decl->getName(), *value);
             }
             continue;
         }
         if (auto* ret = llvm::dyn_cast<ReturnStmt>(stmt)) {
-            if (ret->value && hasZeroDivisor(*ret->value)) found = true;
+            return ret->value && hasZeroDivisor(*ret->value);
         }
     }
-    comptimeActiveCallee = savedCallee;
-    comptimeActiveArgs = savedArgs;
-    return found;
+    return false;
 }
 
 } // namespace
@@ -421,10 +492,10 @@ std::optional<llvm::APSInt> lookupComptimeParam(llvm::StringRef name) {
 
 std::optional<llvm::APSInt> lookupComptimeParam(const Decl& decl) {
     if (auto* param = llvm::dyn_cast<ParamDecl>(&decl)) {
-        return lookupComptimeParam(param->getName());
+        return lookupComptimeParam(llvm::StringRef(param->getName()));
     }
     if (auto* var = llvm::dyn_cast<VarDecl>(&decl)) {
-        return lookupComptimeParam(var->getName());
+        return lookupComptimeParam(llvm::StringRef(var->getName()));
     }
     return std::nullopt;
 }
