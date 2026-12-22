@@ -344,12 +344,15 @@ bool isBuiltinOp(Token::Kind op, Type lhs, Type rhs);
 
 /// A compile-time expression returning the size or alignment of a given type, e.g. 'sizeof(int)'.
 struct SizeofExpr : Expr {
-    SizeofExpr(Type operandType, Location location, bool wantAlign = false, bool wantName = false)
-    : Expr(ExprKind::SizeofExpr, location), operandType(operandType), wantAlign(wantAlign), wantName(wantName) {}
+    SizeofExpr(Type operandType, Location location, bool wantAlign = false, bool wantName = false, bool wantKind = false)
+    : Expr(ExprKind::SizeofExpr, location), operandType(operandType), wantAlign(wantAlign), wantName(wantName), wantKind(wantKind) {}
     static bool classof(const Expr* e) { return e->kind == ExprKind::SizeofExpr; }
     Type operandType;
     bool wantAlign = false;
     bool wantName = false;
+    /// Set for meta(T).kind: resolved type-category number, filled by sema.
+    bool wantKind = false;
+    int kindValue = 0;
     /// Generic parameter names visible where this node was parsed. Used to tell
     /// whether meta(T).name is fully concrete; empty outside generic bodies.
     llvm::SmallVector<std::string, 4> pendingGenericNames;

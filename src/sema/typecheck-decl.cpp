@@ -2557,6 +2557,55 @@ void Typechecker::typecheckVarDecl(VarDecl& decl) {
     }
 
     if (isConstChecked || decl.isGlobal()) {
+        // Comptime function bodies are checked lazily, but judging whether this
+        // initializer is a constant expression walks them, and a call site
+        // inside a body only carries its `calleeDecl` once that body is checked
+        // (`dbl`'s `sq(n)` stays null until then). Force those checks now,
+        // depth-first, so the verdict below sees resolved callees.
+        //
+        // UnaryExpr, BinaryExpr, IndexExpr, IndexAssignmentExpr and UnwrapExpr
+        // all derive from CallExpr and keep their subexpressions in `args`, so
+        // one arm covers them. typecheckFunctionDecl returns early on
+        // Checked/CheckingBody, so repeated visits cost nothing.
+        auto checkComptimeCallees = [&](auto&& self, Expr& expr) -> void {
+            switch (expr.kind) {
+            case ExprKind::CallExpr:
+            case ExprKind::UnaryExpr:
+            case ExprKind::BinaryExpr:
+            case ExprKind::IndexExpr:
+            case ExprKind::IndexAssignmentExpr:
+            case ExprKind::UnwrapExpr: {
+                auto& call = llvm::cast<CallExpr>(expr);
+                if (auto* fn = llvm::dyn_cast_or_null<FunctionDecl>(call.calleeDecl)) {
+                    if (fn->isComptime) typecheckFunctionDecl(*fn);
+                }
+                for (auto& arg : call.args) {
+                    if (arg.value) self(self, *arg.value);
+                }
+                return;
+            }
+            case ExprKind::ArrayLiteralExpr:
+                for (auto& element : llvm::cast<ArrayLiteralExpr>(expr).elements) {
+                    if (element) self(self, *element);
+                }
+                return;
+            case ExprKind::ImplicitCastExpr: {
+                auto& cast = llvm::cast<ImplicitCastExpr>(expr);
+                if (cast.operand) self(self, *cast.operand);
+                return;
+            }
+            case ExprKind::IfExpr: {
+                auto& ifExpr = llvm::cast<IfExpr>(expr);
+                if (ifExpr.condition) self(self, *ifExpr.condition);
+                if (ifExpr.thenExpr) self(self, *ifExpr.thenExpr);
+                if (ifExpr.elseExpr) self(self, *ifExpr.elseExpr);
+                return;
+            }
+            default:
+                return;
+            }
+        };
+        checkComptimeCallees(checkComptimeCallees, *decl.initializer);
         llvm::SmallPtrSet<const VarDecl*, 8> seen;
         if (!isSupportedConstInitializerImpl(*decl.initializer, seen)) {
             if (isConstChecked) {

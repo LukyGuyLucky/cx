@@ -22,27 +22,52 @@ thread_local llvm::SmallPtrSet<const FunctionDecl*, 8> comptimeActiveFunctions;
 // its argument instead of failing the const-variable check.
 thread_local const FunctionDecl* comptimeActiveCallee = nullptr;
 thread_local llvm::ArrayRef<llvm::APSInt> comptimeActiveArgs;
+	
+// Local variable bindings active during evaluateCall. Keyed by name because a
+// local's VarDecl may not be bound yet while the callee body is being checked.
+using ComptimeLocals = llvm::SmallVector<std::pair<llvm::StringRef, llvm::APSInt>, 8>;
+thread_local ComptimeLocals* comptimeActiveLocals = nullptr;
+
+// Names of locals declared so far in the comptime body under inspection.
+thread_local const llvm::SmallVectorImpl<llvm::StringRef>* comptimeVisibleLocals = nullptr;
 
 // True when \p expr is a reference to one of \p callee's parameters.
 //
 // Compares by name rather than by pointer: getParams() may hand back a view
 // over a copy, in which case &param would never equal the VarExpr's decl.
 // Parameter names are unique within a function, so the name is a sound key.
+// True when \p expr names a parameter or a local variable of \p callee.
+//
+// Parameters compare by name: getParams() may hand back a view over a copy, so
+// &param would never equal the VarExpr's decl. Locals compare against the set
+// collected by isComptimeBodySupported, again by name, because `decl` can still
+// be null while the callee body is being checked.
 bool comptimeIsParamOf(const Expr& expr, const FunctionDecl& callee) {
     if (expr.kind != ExprKind::VarExpr) return false;
     auto& varExpr = llvm::cast<VarExpr>(expr);
-    // The callee body may not be typechecked yet when the caller is checked, so
-    // `decl` can still be null; the identifier alone identifies the parameter.
     llvm::StringRef name = varExpr.identifier;
     if (varExpr.decl) {
-        if (!llvm::isa<ParamDecl>(*varExpr.decl)) return false;
-        name = llvm::cast<ParamDecl>(varExpr.decl)->getName();
+        if (auto* param = llvm::dyn_cast<ParamDecl>(varExpr.decl)) {
+            name = param->getName();
+        } else if (auto* var = llvm::dyn_cast<VarDecl>(varExpr.decl)) {
+            name = var->getName();
+        } else {
+            return false;
+        }
     }
     for (const auto& candidate : callee.getParams()) {
         if (candidate.getName() == name) return true;
     }
+    if (comptimeVisibleLocals) {
+        for (llvm::StringRef local : *comptimeVisibleLocals) {
+            if (local == name) return true;
+        }
+    }
     return false;
 }
+
+bool comptimeConditionSupported(const Expr& expr, const FunctionDecl& callee);
+bool comptimeBodyHasZeroDivisor(const FunctionDecl& callee, llvm::ArrayRef<llvm::APSInt> args);
 
 // Structural whitelist for the interpreter. Division and shifts are excluded
 // on purpose: APSInt division by zero is undefined and shifting by a negative
@@ -97,10 +122,106 @@ bool comptimeExprSupported(const Expr& expr, const FunctionDecl& callee) {
         return cast.castKind == ImplicitCastExpr::NumericWiden &&
                cast.operand && comptimeExprSupported(*cast.operand, callee);
     }
+    case ExprKind::CallExpr: {
+        auto& call = llvm::cast<CallExpr>(expr);
+        if (call.isMethodCall()) return false;
+        auto* called = llvm::dyn_cast_or_null<FunctionDecl>(call.calleeDecl);
+        if (!called) return false;
+        if (!called->isComptime) return false;
+        auto params = called->getParams();
+        if (call.args.size() != params.size()) return false;
+        for (const auto& param : params) {
+            if (param.isPack) return false;
+        }
+        if (!isComptimeBodySupported(*called)) return false;
+        // Arguments evaluate in the enclosing body, so their parameters belong
+        // to `callee`, not to `called`.
+        for (const auto& arg : call.args) {
+            if (!arg.value) return false;
+            if (!comptimeExprSupported(*arg.value, callee)) return false;
+        }
+        
+        return true;
+    }
+    
+    case ExprKind::IfExpr: {
+        auto& ifExpr = llvm::cast<IfExpr>(expr);
+        return comptimeConditionSupported(*ifExpr.condition, callee) &&
+               comptimeExprSupported(*ifExpr.thenExpr, callee) &&
+               comptimeExprSupported(*ifExpr.elseExpr, callee);
+    }
     default:
         return false;
     }
 }
+
+// Conditions fold through getConstantBoolValue, which already evaluates
+// comparisons, !, && and ||. Kept separate from the integer whitelist because
+// a comparison yields bool and getConstantIntegerValue() would hit
+// llvm_unreachable on it.
+bool comptimeConditionSupported(const Expr& expr, const FunctionDecl& callee) {
+    switch (expr.kind) {
+    case ExprKind::BoolLiteralExpr:
+        return true;
+    case ExprKind::UnaryExpr: {
+        auto& unary = llvm::cast<UnaryExpr>(expr);
+        if (unary.op != Token::Not) return false;
+        return comptimeConditionSupported(unary.getOperand(), callee);
+    }
+    case ExprKind::BinaryExpr: {
+        auto& binary = llvm::cast<BinaryExpr>(expr);
+        switch (binary.op) {
+        case Token::AndAnd:
+        case Token::OrOr:
+            return comptimeConditionSupported(binary.getLHS(), callee) &&
+                   comptimeConditionSupported(binary.getRHS(), callee);
+        case Token::Equal:
+        case Token::NotEqual:
+        case Token::Less:
+        case Token::LessOrEqual:
+        case Token::Greater:
+        case Token::GreaterOrEqual:
+            return comptimeExprSupported(binary.getLHS(), callee) &&
+                   comptimeExprSupported(binary.getRHS(), callee);
+        default:
+            return false;
+        }
+    }
+    case ExprKind::ImplicitCastExpr: {
+        auto& cast = llvm::cast<ImplicitCastExpr>(expr);
+        return cast.castKind != ImplicitCastExpr::UserConversion &&
+               cast.operand && comptimeConditionSupported(*cast.operand, callee);
+    }
+    case ExprKind::IfExpr: {
+        auto& ifExpr = llvm::cast<IfExpr>(expr);
+        return comptimeConditionSupported(*ifExpr.condition, callee) &&
+               comptimeConditionSupported(*ifExpr.thenExpr, callee) &&
+               comptimeConditionSupported(*ifExpr.elseExpr, callee);
+    }
+    default:
+        return false;
+    }
+}
+
+// Tracks (callee, args) pairs currently being inspected for division. A repeat
+// means the recursion closed on itself; report "no divisor" so a function that
+// merely recurses is not rejected outright.
+thread_local llvm::SmallVector<std::pair<const FunctionDecl*, llvm::SmallVector<llvm::APSInt, 4>>, 8>
+    comptimeZeroDivisorStack;
+
+bool comptimeSameCall(const FunctionDecl& callee, llvm::ArrayRef<llvm::APSInt> args) {
+    for (const auto& entry : comptimeZeroDivisorStack) {
+        if (entry.first != &callee || entry.second.size() != args.size()) continue;
+        bool same = true;
+        for (size_t i = 0; i < args.size(); ++i) {
+            if (entry.second[i] != args[i]) { same = false; break; }
+        }
+        if (same) return true;
+    }
+    return false;
+}
+
+
 
 // True when some divisor reachable from `expr` folds to zero under the
 // currently bound comptime parameters. evaluateCall runs this after binding
@@ -124,17 +245,53 @@ bool hasZeroDivisor(const Expr& expr) {
     if (auto* cast = llvm::dyn_cast<ImplicitCastExpr>(&expr)) {
         return cast->operand && hasZeroDivisor(*cast->operand);
     }
+    
+    if (auto* call = llvm::dyn_cast<CallExpr>(&expr)) {
+        auto* called = llvm::dyn_cast_or_null<FunctionDecl>(call->calleeDecl);
+        if (!called || !called->body || called->body->size() != 1) return true;
+        if (!llvm::isa<ReturnStmt>(called->body->front())) return true;
+        llvm::SmallVector<llvm::APSInt, 4> values;
+        for (const auto& arg : call->args) {
+            if (!arg.value || !arg.value->isFoldableIntConstant()) return true;
+            values.push_back(arg.value->getConstantIntegerValue());
+        }
+        if (comptimeSameCall(*called, values)) return false;
+        comptimeZeroDivisorStack.emplace_back(called, values);
+        bool found = comptimeBodyHasZeroDivisor(*called, values);
+        comptimeZeroDivisorStack.pop_back();
+        return found;
+    }
+    
+    if (auto* ifExpr = llvm::dyn_cast<IfExpr>(&expr)) {
+        // Both arms are inspected even though only one runs: the guard must be
+        // conservative, same as it treats both sides of a binary operator.
+        return hasZeroDivisor(*ifExpr->condition) ||
+               hasZeroDivisor(*ifExpr->thenExpr) ||
+               hasZeroDivisor(*ifExpr->elseExpr);
+    }
     return false;
 }
 
+
 // Binds `args` just long enough to see whether the body divides by zero.
 bool comptimeBodyHasZeroDivisor(const FunctionDecl& callee, llvm::ArrayRef<llvm::APSInt> args) {
+    if (!callee.body || callee.body->empty()) return false;
     const FunctionDecl* savedCallee = comptimeActiveCallee;
     llvm::ArrayRef<llvm::APSInt> savedArgs = comptimeActiveArgs;
     comptimeActiveCallee = &callee;
     comptimeActiveArgs = args;
-    auto* ret = llvm::cast<ReturnStmt>(callee.body->front());
-    bool found = hasZeroDivisor(*ret->value);
+    bool found = false;
+    for (Stmt* stmt : *callee.body) {
+        if (auto* varStmt = llvm::dyn_cast<VarStmt>(stmt)) {
+            for (const VarDecl* decl : varStmt->decls) {
+                if (decl->initializer && hasZeroDivisor(*decl->initializer)) found = true;
+            }
+            continue;
+        }
+        if (auto* ret = llvm::dyn_cast<ReturnStmt>(stmt)) {
+            if (ret->value && hasZeroDivisor(*ret->value)) found = true;
+        }
+    }
     comptimeActiveCallee = savedCallee;
     comptimeActiveArgs = savedArgs;
     return found;
@@ -142,10 +299,57 @@ bool comptimeBodyHasZeroDivisor(const FunctionDecl& callee, llvm::ArrayRef<llvm:
 
 } // namespace
 
+// While checking fib, its body mentions fib; re-entering the same declaration
+// would recurse forever. Treating the in-progress check as successful is sound
+// because the outermost check still has to pass on its own.
+thread_local llvm::SmallPtrSet<const FunctionDecl*, 8> comptimeCheckingFunctions;
+
 bool isComptimeBodySupported(const FunctionDecl& callee) {
-    if (!callee.body || callee.body->size() != 1) return false;
-    auto* ret = llvm::dyn_cast<ReturnStmt>(callee.body->front());
-    if (!ret || !ret->value) return false;
+    if (!callee.body || callee.body->empty()) return false;
+
+    // Shape gate: any number of leading VarStmt declarations, each with an
+    // initializer, followed by exactly one ReturnStmt. Nothing may follow it.
+    const ReturnStmt* ret = nullptr;
+    for (Stmt* stmt : *callee.body) {
+        if (auto* varStmt = llvm::dyn_cast<VarStmt>(stmt)) {
+            if (ret) return false;
+            for (const VarDecl* decl : varStmt->decls) {
+                if (!decl->initializer) return false;
+            }
+            continue;
+        }
+        if (auto* r = llvm::dyn_cast<ReturnStmt>(stmt)) {
+            if (ret || !r->value) return false;
+            ret = r;
+            continue;
+        }
+        return false;
+    }
+    if (!ret) return false;
+
+    if (!comptimeCheckingFunctions.insert(&callee).second) return true;
+    struct CheckScope {
+        const FunctionDecl* callee;
+        const llvm::SmallVectorImpl<llvm::StringRef>* savedLocals;
+        ~CheckScope() {
+            comptimeCheckingFunctions.erase(callee);
+            comptimeVisibleLocals = savedLocals;
+        }
+    } scope{&callee, comptimeVisibleLocals};
+
+    // Walk again, checking each initializer against the locals declared before
+    // it, then the return expression against all of them. Skipping this lets an
+    // unsupported initializer through the gate and crashes at evaluation time.
+    llvm::SmallVector<llvm::StringRef, 8> visible;
+    comptimeVisibleLocals = &visible;
+    for (Stmt* stmt : *callee.body) {
+        if (auto* varStmt = llvm::dyn_cast<VarStmt>(stmt)) {
+            for (const VarDecl* decl : varStmt->decls) {
+                if (!comptimeExprSupported(*decl->initializer, callee)) return false;
+                visible.push_back(decl->getName());
+            }
+        }
+    }
     return comptimeExprSupported(*ret->value, callee);
 }
 
@@ -187,9 +391,7 @@ bool comptimeCallHasZeroDivisor(const Expr& expr) {
 
     auto* callee = llvm::dyn_cast_or_null<FunctionDecl>(call.calleeDecl);
     if (!callee || !callee->isComptime) return false;
-    if (!callee->body || callee->body->size() != 1) return false;
-    auto* ret = llvm::dyn_cast<ReturnStmt>(callee->body->front());
-    if (!ret || !ret->value) return false;
+    if (!callee->body || callee->body->empty()) return false;
 
     llvm::SmallVector<llvm::APSInt, 4> argValues;
     for (const auto& arg : call.args) {
@@ -200,6 +402,11 @@ bool comptimeCallHasZeroDivisor(const Expr& expr) {
 }
 
 std::optional<llvm::APSInt> lookupComptimeParam(llvm::StringRef name) {
+    if (comptimeActiveLocals) {
+        for (const auto& entry : *comptimeActiveLocals) {
+            if (entry.first == name) return entry.second;
+        }
+    }
     if (!comptimeActiveCallee) return std::nullopt;
     size_t index = 0;
     for (const auto& candidate : comptimeActiveCallee->getParams()) {
@@ -213,8 +420,13 @@ std::optional<llvm::APSInt> lookupComptimeParam(llvm::StringRef name) {
 }
 
 std::optional<llvm::APSInt> lookupComptimeParam(const Decl& decl) {
-    if (!llvm::isa<ParamDecl>(decl)) return std::nullopt;
-    return lookupComptimeParam(llvm::cast<ParamDecl>(decl).getName());
+    if (auto* param = llvm::dyn_cast<ParamDecl>(&decl)) {
+        return lookupComptimeParam(param->getName());
+    }
+    if (auto* var = llvm::dyn_cast<VarDecl>(&decl)) {
+        return lookupComptimeParam(var->getName());
+    }
+    return std::nullopt;
 }
 
 std::optional<llvm::APSInt> evaluateCall(const FunctionDecl& callee,
@@ -224,23 +436,44 @@ std::optional<llvm::APSInt> evaluateCall(const FunctionDecl& callee,
     // Recursion guard: const N = f(); comptime int f() { return N; }
     if (!comptimeActiveFunctions.insert(&callee).second) return std::nullopt;
 
+    ComptimeLocals locals;
     struct BindScope {
         const FunctionDecl* savedCallee;
         llvm::ArrayRef<llvm::APSInt> savedArgs;
+        ComptimeLocals* savedLocals;
         const FunctionDecl* callee;
         ~BindScope() {
             comptimeActiveCallee = savedCallee;
             comptimeActiveArgs = savedArgs;
+            comptimeActiveLocals = savedLocals;
             comptimeActiveFunctions.erase(callee);
         }
-    } scope{comptimeActiveCallee, comptimeActiveArgs, &callee};
+    } scope{comptimeActiveCallee, comptimeActiveArgs, comptimeActiveLocals, &callee};
 
     comptimeActiveCallee = &callee;
     comptimeActiveArgs = args;
+    comptimeActiveLocals = &locals;
 
-    auto* ret = llvm::cast<ReturnStmt>(callee.body->front());
-    if (hasZeroDivisor(*ret->value)) return std::nullopt;
-    return ret->value->getConstantIntegerValue();
+    // Straight-line execution: bind each local from its initializer, then fold
+    // the trailing return. Locals are immutable here, so no loop is needed.
+    for (Stmt* stmt : *callee.body) {
+        if (auto* varStmt = llvm::dyn_cast<VarStmt>(stmt)) {
+            for (const VarDecl* decl : varStmt->decls) {
+                if (!decl->initializer) return std::nullopt;
+                if (hasZeroDivisor(*decl->initializer)) return std::nullopt;
+                locals.emplace_back(decl->getName(),
+                                    decl->initializer->getConstantIntegerValue());
+            }
+            continue;
+        }
+        if (auto* ret = llvm::dyn_cast<ReturnStmt>(stmt)) {
+            if (!ret->value) return std::nullopt;
+            if (hasZeroDivisor(*ret->value)) return std::nullopt;
+            return ret->value->getConstantIntegerValue();
+        }
+        return std::nullopt;
+    }
+    return std::nullopt;
 }
 
 } // namespace cx

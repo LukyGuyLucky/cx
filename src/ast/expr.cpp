@@ -199,6 +199,7 @@ bool Expr::isConstant() const {
 
     case ExprKind::SizeofExpr: {
         auto* sizeofExpr = llvm::cast<SizeofExpr>(this);
+        if (sizeofExpr->wantKind) return true;
         if (sizeofExpr->wantAlign || sizeofExpr->wantName) return false;
         return sizeofExpr->operandType.getSizeInBytes().has_value();
     }
@@ -297,6 +298,7 @@ bool Expr::isFoldableIntConstant() const {
     }
     case ExprKind::SizeofExpr: {
         auto* sizeofExpr = llvm::cast<SizeofExpr>(this);
+        if (sizeofExpr->wantKind) return true;
         if (sizeofExpr->wantAlign || sizeofExpr->wantName) return false;
         return sizeofExpr->operandType.getSizeInBytes().has_value();
     }
@@ -408,8 +410,13 @@ llvm::APSInt Expr::getConstantIntegerValue() const {
         // Same shape as lexer-produced integer literals (signed 64-bit) so
         // mixed constant folding never sees mismatched APSInt widths.
         llvm::APSInt value(64, false);
-	ASSERT(!llvm::cast<SizeofExpr>(this)->wantName && "meta(...).name is not an integer constant");
-        value = *llvm::cast<SizeofExpr>(this)->operandType.getSizeInBytes();
+        auto* sizeofExpr = llvm::cast<SizeofExpr>(this);
+        ASSERT(!sizeofExpr->wantName && "meta(...).name is not an integer constant");
+        if (sizeofExpr->wantKind) {
+            value = sizeofExpr->kindValue;
+            return value;
+        }
+        value = *sizeofExpr->operandType.getSizeInBytes();
         return value;
     }
     case ExprKind::IfExpr: {
@@ -691,7 +698,7 @@ Expr* Expr::instantiateImpl(const llvm::StringMap<GenericArg>& genericArgs) cons
             lit->endLocation = sizeofExpr->endLocation;
             return lit;
         }
-        auto* newExpr = makeAST<SizeofExpr>(type, sizeofExpr->location, sizeofExpr->wantAlign);
+        auto* newExpr = makeAST<SizeofExpr>(type, sizeofExpr->location, sizeofExpr->wantAlign, /*wantName=*/false, sizeofExpr->wantKind);
         newExpr->endLocation = sizeofExpr->endLocation;
         return newExpr;
     }

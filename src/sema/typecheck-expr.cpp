@@ -5350,6 +5350,33 @@ Type Typechecker::typecheckSizeofExpr(SizeofExpr& expr) {
     if (resolveTypeAliases(expr.operandType).isVoid()) {
         ERROR_RANGE(getExprRangeStart(expr), expr.endLocation, "cannot take sizeof of 'void'");
     }
+    if (expr.wantKind) {
+        // meta(T).kind: 0 primitive, 1 struct, 2 interface, 3 union, 4 enum.
+        // Type carries no TypeDecl, so resolve through sema now and stash the
+        // number for constant evaluation later.
+        int kind = 0;
+        // Aliases like 'int' must be stripped first: their spelling survives in
+        // aliasSpelling while the underlying BasicType is the builtin scalar.
+        Type resolved = resolveTypeAliases(expr.operandType);
+        if (resolved.isAnonymousStructType()) {
+            kind = 1;
+        } else if (resolved.isBasicType()) {
+            auto* basicType = llvm::cast<BasicType>(resolved.typeBase);
+            // Builtin scalars (int32, bool, char, float32, ...) back onto real
+            // TypeDecls in stdlib, so check the scalar list before the decl.
+            if (Type::isBuiltinScalar(basicType->name)) {
+                kind = 0;
+            } else if (auto* typeDecl = getTypeDecl(*basicType)) {
+                switch (typeDecl->tag) {
+                case TypeTag::Struct: kind = 1; break;
+                case TypeTag::Interface: kind = 2; break;
+                case TypeTag::Union: kind = 3; break;
+                case TypeTag::Enum: kind = 4; break;
+                }
+            }
+        }
+        expr.kindValue = kind;
+    }
     // int is the default integer type. Context (a peer operand, or a target
     // type the constant converts to) can still give the expression another
     // numeric type.

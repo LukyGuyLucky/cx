@@ -979,7 +979,7 @@ Parser::GenericScopeGuard::~GenericScopeGuard() {
     parser.inGenericContext = savedInGenericContext;
 }
 
-/// meta-expr ::= 'meta' '(' type ')' '.' ('size' | 'align' | 'name')
+/// meta-expr ::= 'meta' '(' type ')' '.' ('size' | 'align' | 'name' | 'kind')
 Expr* Parser::parseMetaExpr() {
     ASSERT(currentToken() == Token::Meta);
     auto location = getCurrentLocation();
@@ -992,8 +992,8 @@ Expr* Parser::parseMetaExpr() {
         unexpectedToken(currentToken(), {}, "after 'meta(...)'; only '.size', '.align' and '.name' are supported");
     }
     auto name = currentToken().getString();
-    if (name != "size" && name != "align" && name != "name") {
-        unexpectedToken(currentToken(), {}, "after 'meta(...)'; only '.size', '.align' and '.name' are supported");
+    if (name != "size" && name != "align" && name != "name" && name != "kind") {
+        unexpectedToken(currentToken(), {}, "after 'meta(...)'; only '.size', '.align', '.name' and '.kind' are supported");
     }
     consumeToken();
     if (name == "name") {
@@ -1005,7 +1005,8 @@ Expr* Parser::parseMetaExpr() {
         return sizeofExpr;
     }
     bool wantAlign = name == "align";
-    return makeExpr<SizeofExpr>(type, location, wantAlign);
+    bool wantKind = name == "kind";
+    return makeExpr<SizeofExpr>(type, location, wantAlign, /*wantName=*/false, wantKind);
 }
 
 /// member-expr ::= expr '.' id
