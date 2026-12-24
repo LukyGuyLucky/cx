@@ -1,4 +1,4 @@
-﻿#include "interp.h"
+#include "interp.h"
 
 #include "decl.h"
 #include "expr.h"
@@ -361,6 +361,16 @@ bool comptimeBodyHasZeroDivisor(const FunctionDecl& callee, llvm::ArrayRef<llvm:
             }
             continue;
         }
+        if (auto* ifStmt = llvm::dyn_cast<IfStmt>(stmt)) {
+            if (hasZeroDivisor(*ifStmt->condition)) return true;
+            auto* thenRet = llvm::cast<ReturnStmt>(ifStmt->thenBody[0]);
+            if (thenRet->value && hasZeroDivisor(*thenRet->value)) return true;
+            if (!ifStmt->elseBody.empty()) {
+                auto* elseRet = llvm::cast<ReturnStmt>(ifStmt->elseBody[0]);
+                if (elseRet->value && hasZeroDivisor(*elseRet->value)) return true;
+            }
+            continue;
+        }
         if (auto* ret = llvm::dyn_cast<ReturnStmt>(stmt)) {
             return ret->value && hasZeroDivisor(*ret->value);
         }
@@ -386,6 +396,19 @@ bool isComptimeBodySupported(const FunctionDecl& callee) {
             if (ret) return false;
             for (const VarDecl* decl : varStmt->decls) {
                 if (!decl->initializer) return false;
+            }
+            continue;
+        }
+        if (auto* ifStmt = llvm::dyn_cast<IfStmt>(stmt)) {
+            if (ret) return false;
+            if (ifStmt->isBinding) return false;
+            if (ifStmt->thenBody.size() != 1) return false;
+            auto* thenRet = llvm::dyn_cast<ReturnStmt>(ifStmt->thenBody[0]);
+            if (!thenRet || !thenRet->value) return false;
+            if (!ifStmt->elseBody.empty()) {
+                if (ifStmt->elseBody.size() != 1) return false;
+                auto* elseRet = llvm::dyn_cast<ReturnStmt>(ifStmt->elseBody[0]);
+                if (!elseRet || !elseRet->value) return false;
             }
             continue;
         }
@@ -418,6 +441,14 @@ bool isComptimeBodySupported(const FunctionDecl& callee) {
             for (const VarDecl* decl : varStmt->decls) {
                 if (!comptimeExprSupported(*decl->initializer, callee)) return false;
                 visible.push_back(decl->getName());
+            }
+        } else if (auto* ifStmt = llvm::dyn_cast<IfStmt>(stmt)) {
+            if (!comptimeConditionSupported(*ifStmt->condition, callee)) return false;
+            auto* thenRet = llvm::cast<ReturnStmt>(ifStmt->thenBody[0]);
+            if (!comptimeExprSupported(*thenRet->value, callee)) return false;
+            if (!ifStmt->elseBody.empty()) {
+                auto* elseRet = llvm::cast<ReturnStmt>(ifStmt->elseBody[0]);
+                if (!comptimeExprSupported(*elseRet->value, callee)) return false;
             }
         }
     }
@@ -536,6 +567,14 @@ std::optional<llvm::APSInt> evaluateCall(const FunctionDecl& callee,
                                     decl->initializer->getConstantIntegerValue());
             }
             continue;
+        }
+        if (auto* ifStmt = llvm::dyn_cast<IfStmt>(stmt)) {
+            bool cond = ifStmt->condition->getConstantBoolValue();
+            if (!cond && ifStmt->elseBody.empty()) continue;
+            auto* branchRet = llvm::cast<ReturnStmt>(cond ? ifStmt->thenBody[0] : ifStmt->elseBody[0]);
+            if (!branchRet->value) return std::nullopt;
+            if (hasZeroDivisor(*branchRet->value)) return std::nullopt;
+            return branchRet->value->getConstantIntegerValue();
         }
         if (auto* ret = llvm::dyn_cast<ReturnStmt>(stmt)) {
             if (!ret->value) return std::nullopt;
