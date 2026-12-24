@@ -380,6 +380,24 @@ bool comptimeBodyHasZeroDivisor(const FunctionDecl& callee, llvm::ArrayRef<llvm:
             locals.emplace_back(lhs.identifier, *value);
             continue;
         }
+        if (auto* forStmt = llvm::dyn_cast<ForStmt>(stmt)) {
+            if (hasZeroDivisor(*forStmt->condition)) return true;
+            constexpr int kMaxWhileIterations = 10000;
+            int iterations = 0;
+            while (forStmt->condition->getConstantBoolValue()) {
+                if (++iterations > kMaxWhileIterations) return true;
+                for (Stmt* bodyStmt : forStmt->body) {
+                    auto* bodyExpr = llvm::cast<ExprStmt>(bodyStmt);
+                    auto* assign = llvm::cast<BinaryExpr>(bodyExpr->expr);
+                    if (hasZeroDivisor(assign->getRHS())) return true;
+                    auto value = tryFoldComptimeInt(assign->getRHS());
+                    if (!value) return true;
+                    auto& lhs = llvm::cast<VarExpr>(assign->getLHS());
+                    locals.emplace_back(lhs.identifier, *value);
+                }
+            }
+            continue;
+        }
         if (auto* ret = llvm::dyn_cast<ReturnStmt>(stmt)) {
             return ret->value && hasZeroDivisor(*ret->value);
         }
@@ -428,6 +446,15 @@ bool isComptimeBodySupported(const FunctionDecl& callee) {
             if (!llvm::isa<VarExpr>(assign->getLHS())) return false;
             continue;
         }
+        if (auto* forStmt = llvm::dyn_cast<ForStmt>(stmt)) {
+            if (forStmt->variable != nullptr || !forStmt->increments.empty() || !forStmt->condition) return false;
+            if (ret) return false;
+            if (forStmt->body.empty()) return false;
+            for (Stmt* bodyStmt : forStmt->body) {
+                if (!llvm::isa<ExprStmt>(bodyStmt)) return false;
+            }
+            continue;
+        }
         if (auto* r = llvm::dyn_cast<ReturnStmt>(stmt)) {
             if (ret || !r->value) return false;
             ret = r;
@@ -469,6 +496,13 @@ bool isComptimeBodySupported(const FunctionDecl& callee) {
         } else if (auto* exprStmt = llvm::dyn_cast<ExprStmt>(stmt)) {
             auto* assign = llvm::cast<BinaryExpr>(exprStmt->expr);
             if (!comptimeExprSupported(assign->getRHS(), callee)) return false;
+        } else if (auto* forStmt = llvm::dyn_cast<ForStmt>(stmt)) {
+            if (!comptimeConditionSupported(*forStmt->condition, callee)) return false;
+            for (Stmt* bodyStmt : forStmt->body) {
+                auto* bodyExpr = llvm::cast<ExprStmt>(bodyStmt);
+                auto* assign = llvm::cast<BinaryExpr>(bodyExpr->expr);
+                if (!comptimeExprSupported(assign->getRHS(), callee)) return false;
+            }
         }
     }
     return comptimeExprSupported(*ret->value, callee);
@@ -603,6 +637,19 @@ std::optional<llvm::APSInt> evaluateCall(const FunctionDecl& callee,
             auto value = assign->getRHS().getConstantIntegerValue();
             auto& lhs = llvm::cast<VarExpr>(assign->getLHS());
             locals.emplace_back(lhs.identifier, value);
+            continue;
+        }
+        if (auto* forStmt = llvm::dyn_cast<ForStmt>(stmt)) {
+            while (forStmt->condition->getConstantBoolValue()) {
+                for (Stmt* bodyStmt : forStmt->body) {
+                    auto* bodyExpr = llvm::cast<ExprStmt>(bodyStmt);
+                    auto* assign = llvm::cast<BinaryExpr>(bodyExpr->expr);
+                    if (hasZeroDivisor(assign->getRHS())) return std::nullopt;
+                    auto value = assign->getRHS().getConstantIntegerValue();
+                    auto& lhs = llvm::cast<VarExpr>(assign->getLHS());
+                    locals.emplace_back(lhs.identifier, value);
+                }
+            }
             continue;
         }
         if (auto* ret = llvm::dyn_cast<ReturnStmt>(stmt)) {
