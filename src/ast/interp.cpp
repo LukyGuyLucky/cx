@@ -371,6 +371,15 @@ bool comptimeBodyHasZeroDivisor(const FunctionDecl& callee, llvm::ArrayRef<llvm:
             }
             continue;
         }
+        if (auto* exprStmt = llvm::dyn_cast<ExprStmt>(stmt)) {
+            auto* assign = llvm::cast<BinaryExpr>(exprStmt->expr);
+            if (hasZeroDivisor(assign->getRHS())) return true;
+            auto value = tryFoldComptimeInt(assign->getRHS());
+            if (!value) return true;
+            auto& lhs = llvm::cast<VarExpr>(assign->getLHS());
+            locals.emplace_back(lhs.identifier, *value);
+            continue;
+        }
         if (auto* ret = llvm::dyn_cast<ReturnStmt>(stmt)) {
             return ret->value && hasZeroDivisor(*ret->value);
         }
@@ -412,6 +421,13 @@ bool isComptimeBodySupported(const FunctionDecl& callee) {
             }
             continue;
         }
+        if (auto* exprStmt = llvm::dyn_cast<ExprStmt>(stmt)) {
+            if (ret) return false;
+            auto* assign = llvm::dyn_cast<BinaryExpr>(exprStmt->expr);
+            if (!assign || assign->op != Token::Assignment) return false;
+            if (!llvm::isa<VarExpr>(assign->getLHS())) return false;
+            continue;
+        }
         if (auto* r = llvm::dyn_cast<ReturnStmt>(stmt)) {
             if (ret || !r->value) return false;
             ret = r;
@@ -450,6 +466,9 @@ bool isComptimeBodySupported(const FunctionDecl& callee) {
                 auto* elseRet = llvm::cast<ReturnStmt>(ifStmt->elseBody[0]);
                 if (!comptimeExprSupported(*elseRet->value, callee)) return false;
             }
+        } else if (auto* exprStmt = llvm::dyn_cast<ExprStmt>(stmt)) {
+            auto* assign = llvm::cast<BinaryExpr>(exprStmt->expr);
+            if (!comptimeExprSupported(assign->getRHS(), callee)) return false;
         }
     }
     return comptimeExprSupported(*ret->value, callee);
@@ -505,9 +524,11 @@ bool comptimeCallHasZeroDivisor(const Expr& expr) {
 
 std::optional<llvm::APSInt> lookupComptimeParam(llvm::StringRef name) {
     if (comptimeActiveLocals) {
+        std::optional<llvm::APSInt> result;
         for (const auto& entry : *comptimeActiveLocals) {
-            if (entry.first == name) return entry.second;
+            if (entry.first == name) result = entry.second;
         }
+        if (result) return result;
     }
     if (!comptimeActiveCallee) return std::nullopt;
     size_t index = 0;
@@ -575,6 +596,14 @@ std::optional<llvm::APSInt> evaluateCall(const FunctionDecl& callee,
             if (!branchRet->value) return std::nullopt;
             if (hasZeroDivisor(*branchRet->value)) return std::nullopt;
             return branchRet->value->getConstantIntegerValue();
+        }
+        if (auto* exprStmt = llvm::dyn_cast<ExprStmt>(stmt)) {
+            auto* assign = llvm::cast<BinaryExpr>(exprStmt->expr);
+            if (hasZeroDivisor(assign->getRHS())) return std::nullopt;
+            auto value = assign->getRHS().getConstantIntegerValue();
+            auto& lhs = llvm::cast<VarExpr>(assign->getLHS());
+            locals.emplace_back(lhs.identifier, value);
+            continue;
         }
         if (auto* ret = llvm::dyn_cast<ReturnStmt>(stmt)) {
             if (!ret->value) return std::nullopt;
