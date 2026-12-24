@@ -1,4 +1,4 @@
-#include "parse.h"
+﻿#include "parse.h"
 #include <forward_list>
 #include <sstream>
 #include <vector>
@@ -68,66 +68,131 @@ Token Parser::consumeToken() {
     return token;
 }
 
+/// Finds a type alias named `name` in the module's top level scope.
+static TypeAliasDecl* findTopLevelAlias(Module& module, llvm::StringRef name) {
+    for (Decl* decl : module.symbolTable.findInTopLevelScope(name)) {
+        if (auto* alias = llvm::dyn_cast<TypeAliasDecl>(decl)) return alias;
+    }
+    return nullptr;
+}
+
+/// True when `name` names a type alias whose underlying type is a pointer or
+/// array pointer. Follows alias-to-alias chains through unresolved names.
+/// Aliases may live in the current module or in any imported C header module.
+static bool isAddressAlias(Module& module, llvm::StringRef name) {
+    llvm::StringRef current = name;
+    for (int depth = 0; depth < 8; ++depth) {
+        TypeAliasDecl* alias = findTopLevelAlias(module, current);
+        if (!alias) {
+            for (Module* imported : Module::getAllImportedModules()) {
+                if (imported == &module) continue;
+                if ((alias = findTopLevelAlias(*imported, current))) break;
+            }
+        }
+        if (!alias) return false;
+        Type aliased = alias->aliasedType;
+        if (aliased.isPointerOrArrayPointer()) return true;
+        if (!aliased.isUnresolvedType()) return false;
+        current = aliased.getName();
+    }
+    return false;
+}
+
+/// C headers spell pointer casts as `(T)(x)`; cx requires `cast<T>(x)`.
+/// Rewrite only pointer/array-pointer aliases, leaving scalar aliases such as
+/// WORD and ULONG_PTR on the builtin-conversion path.
+static std::vector<Token> rewriteCPointerCasts(Module& module, std::vector<Token> tokens, Location callLocation) {
+    std::vector<Token> result;
+    result.reserve(tokens.size());
+    for (size_t i = 0; i < tokens.size();) {
+        if (i + 3 < tokens.size() && tokens[i] == Token::LeftParen && tokens[i + 1] == Token::Identifier &&
+            tokens[i + 2] == Token::RightParen && tokens[i + 3] == Token::LeftParen &&
+            (isAddressAlias(module, tokens[i + 1].getString()))) {
+            Location castLoc = callLocation;
+            Location lessLoc = callLocation;
+            lessLoc.column += 4;
+            Location greaterLoc = lessLoc.nextColumn();
+            result.push_back(Token(Token::Identifier, castLoc, "cast"));
+            result.push_back(Token(Token::Less, lessLoc));
+            result.push_back(tokens[i + 1]);
+            result.push_back(Token(Token::Greater, greaterLoc));
+            result.push_back(tokens[i + 3]);
+            i += 4;
+            continue;
+        }
+        result.push_back(tokens[i]);
+        ++i;
+    }
+    return result;
+}
+
 bool Parser::tryExpandFunctionLikeMacro() {
     if (currentToken() != Token::Identifier) return false;
-    if (lookAhead(1) != Token::LeftParen) return false;
 
     auto it = currentModule->functionLikeMacros.find(currentToken().getString());
     if (it == currentModule->functionLikeMacros.end()) return false;
 
     const FunctionLikeMacro& macro = it->second;
+    if (macro.isFunctionLike && lookAhead(1) != Token::LeftParen) return false;
+
     Location callLocation = currentToken().location;
 
-    // Split the argument list on commas at paren depth one, so nested calls and
-    // parenthesized expressions stay in a single argument.
-    std::vector<std::vector<Token>> args(1);
-    int depth = 0;
-    int offset = 1;
-    while (true) {
-        Token token = lookAhead(offset);
-        if (token == Token::None) return false;
-        if (token == Token::LeftParen) {
-            depth++;
-            if (depth == 1) {
+    llvm::StringMap<std::vector<Token>> bindings;
+    size_t callEnd;
+    if (macro.isFunctionLike) {
+        // Split the argument list on commas at paren depth one, so nested calls and
+        // parenthesized expressions stay in a single argument.
+        std::vector<std::vector<Token>> args(1);
+        int depth = 0;
+        int offset = 1;
+        while (true) {
+            Token token = lookAhead(offset);
+            if (token == Token::None) return false;
+            if (token == Token::LeftParen) {
+                depth++;
+                if (depth == 1) {
+                    offset++;
+                    continue;
+                }
+            } else if (token == Token::RightParen) {
+                depth--;
+                if (depth == 0) {
+                    offset++;
+                    break;
+                }
+            } else if (token == Token::Comma && depth == 1) {
+                args.emplace_back();
                 offset++;
                 continue;
             }
-        } else if (token == Token::RightParen) {
-            depth--;
-            if (depth == 0) {
-                offset++;
-                break;
-            }
-        } else if (token == Token::Comma && depth == 1) {
-            args.emplace_back();
+            args.back().push_back(token);
             offset++;
-            continue;
         }
-        args.back().push_back(token);
-        offset++;
-    }
-    size_t callEnd = currentTokenIndex + size_t(offset);
+        callEnd = currentTokenIndex + size_t(offset);
 
-    // `F()` yields one empty argument; treat it as none for a zero-parameter macro.
-    if (args.size() == 1 && args.front().empty() && macro.params.empty() && !macro.isVariadic) {
-        args.clear();
-    }
-
-    size_t fixedCount = macro.params.size();
-    if (args.size() < fixedCount) return false;
-    if (!macro.isVariadic && args.size() > fixedCount) return false;
-
-    llvm::StringMap<std::vector<Token>> bindings;
-    for (size_t i = 0; i < fixedCount; i++) {
-        bindings[macro.params[i]] = std::move(args[i]);
-    }
-    if (macro.isVariadic) {
-        std::vector<Token> rest;
-        for (size_t i = fixedCount; i < args.size(); i++) {
-            if (i > fixedCount) rest.push_back(Token(Token::Comma, callLocation));
-            for (Token& argToken : args[i]) rest.push_back(argToken);
+        // `F()` yields one empty argument; treat it as none for a zero-parameter macro.
+        if (args.size() == 1 && args.front().empty() && macro.params.empty() && !macro.isVariadic) {
+            args.clear();
         }
-        bindings["__VA_ARGS__"] = std::move(rest);
+
+        size_t fixedCount = macro.params.size();
+        if (args.size() < fixedCount) return false;
+        if (!macro.isVariadic && args.size() > fixedCount) return false;
+
+        for (size_t i = 0; i < fixedCount; i++) {
+            bindings[macro.params[i]] = std::move(args[i]);
+        }
+        if (macro.isVariadic) {
+            std::vector<Token> rest;
+            for (size_t i = fixedCount; i < args.size(); i++) {
+                if (i > fixedCount) rest.push_back(Token(Token::Comma, callLocation));
+                for (Token& argToken : args[i]) rest.push_back(argToken);
+            }
+            bindings["__VA_ARGS__"] = std::move(rest);
+        }
+    } else {
+        // Object-like macro: expands on the bare identifier, consuming only it.
+        callEnd = currentTokenIndex + 1;
     }
 
     // Drop whitespace touching '#', so "n ## __" becomes "n##__". Otherwise the
@@ -173,10 +238,6 @@ bool Parser::tryExpandFunctionLikeMacro() {
         }
         hashJoinedBody.push_back(c);
     }
-
-    // Re-lex the body. The module owns the buffer so the tokens' spellings stay
-    // alive after this function returns.
-    auto buffer = llvm::MemoryBuffer::getMemBufferCopy(hashJoinedBody);
 
     // Re-lex the body. The module owns the buffer so the tokens' spellings stay
     // alive after this function returns.
@@ -266,6 +327,8 @@ bool Parser::tryExpandFunctionLikeMacro() {
         stringified.push_back(token);
     }
     expanded = std::move(stringified);
+    
+    expanded = rewriteCPointerCasts(*currentModule, std::move(expanded), callLocation);
 
     // Splice the expansion over the whole call in the token buffer.
     auto begin = tokenBuffer.begin() + currentTokenIndex;
@@ -3306,3 +3369,6 @@ bool Parser::skipToRecoveryPoint(llvm::ArrayRef<Token::Kind> endTokens, bool con
         consumeToken();
     }
 }
+
+
+

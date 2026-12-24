@@ -42,6 +42,9 @@ struct SourceFile {
 struct FunctionLikeMacro {
     std::vector<std::string> params;
     bool isVariadic = false;
+    /// False for object-like macros (#define FOO body): they take no arguments
+    /// and expand on the bare identifier, without requiring '(' after it.
+    bool isFunctionLike = true;
     /// Body tokens joined by single spaces, re-lexed on each expansion.
     std::string body;
     Location location;

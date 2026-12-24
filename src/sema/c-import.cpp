@@ -745,7 +745,10 @@ struct CToCxConverter final : clang::ASTConsumer {
                 case clang::Decl::Typedef: {
                     auto& typedefDecl = llvm::cast<clang::TypedefDecl>(*decl);
                     if (skipIfUnsupportedScalar(typedefDecl.getUnderlyingType(), typedefDecl.getNameAsString(), toCx(typedefDecl.getLocation()))) break;
-                    auto underlyingType = toCx(typedefDecl.getUnderlyingType());
+                    // Canonicalize so the same typedef spelled differently across headers
+                    // (CHAR* in winnt.h vs char* elsewhere) compares equal in findTypeAlias,
+                    // which folds repeated C-header typedefs.
+                    auto underlyingType = toCx(typedefDecl.getUnderlyingType().getCanonicalType());
                     if (conversionFailed) {
                         countSkippedCxxDecl(typedefDecl);
                         break;
@@ -1910,9 +1913,25 @@ struct MacroCollector final : clang::PPCallbacks {
 
     void MacroDefined(const clang::Token& name, const clang::MacroDirective* macro) override {
         auto* info = macro->getMacroInfo();
-        if (!info->isFunctionLike()) return;
+        // Object-like macros usually fold to constants during the real import.
+        // Bodies that cannot fold (calls, casts, sizeof) would be dropped there,
+        // so register exactly those here as text replacements the parser can
+        // expand on the bare identifier.
+        if (!info->isFunctionLike()) {
+            llvm::ArrayRef<clang::Token> bodyTokens = info->tokens();
+            // A bare identifier body aliases another macro
+            // (`#define MAKEINTRESOURCE MAKEINTRESOURCEW`). Register it when the
+            // target is already a known macro so the parser can chain the
+            // expansion; the sema-level identifier replacement alone leaves the
+            // target unexpanded and yields 'unknown identifier'.
+            bool aliasOfKnownMacro =
+                bodyTokens.size() == 1 && bodyTokens[0].is(clang::tok::identifier) &&
+                module.functionLikeMacros.count(bodyTokens[0].getIdentifierInfo()->getName());
+            if (!aliasOfKnownMacro && !classifyMacroFoldFailure(bodyTokens)) return;
+        }
 
         FunctionLikeMacro entry;
+        entry.isFunctionLike = info->isFunctionLike();
         entry.isVariadic = info->isVariadic();
         for (const clang::IdentifierInfo* param : info->params()) {
             llvm::StringRef paramName = param->getName();

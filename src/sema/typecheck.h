@@ -1,4 +1,4 @@
-#pragma once
+﻿#pragma once
 
 #include <functional>
 #include <map>
@@ -808,3 +808,4 @@ Decl* findDeclInModules(llvm::StringRef name, Location location, llvm::ArrayRef<
 void resetTypecheckerCounters();
 
 } // namespace cx
+

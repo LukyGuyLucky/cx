@@ -1,4 +1,4 @@
-#include "typecheck.h"
+﻿#include "typecheck.h"
 #include <algorithm>
 #include <exception>
 #include <functional>
@@ -4538,7 +4538,9 @@ Type Typechecker::typecheckCallExpr(CallExpr& expr, Type expectedType) {
         Type calleeType = BasicType::get(expr.getFunctionName(), {});
         if (TypeAliasDecl* alias = findTypeAlias(calleeType)) {
             Type aliasedType = resolveTypeAliases(alias->aliasedType);
-            if (Type::isBuiltinScalar(aliasedType.getName())) {
+            bool isScalar = aliasedType.isBasicType() && Type::isBuiltinScalar(aliasedType.getName());
+            Type unwrappedForCall = aliasedType.isOptionalType() ? aliasedType.getWrappedType() : aliasedType;
+            if (aliasedType.isPointerType() || isScalar || unwrappedForCall.isPointerType()) {
                 aliasedType.aliasSpelling = alias->getName();
                 return typecheckBuiltinConversion(expr, aliasedType);
             }
@@ -6861,3 +6863,4 @@ void Typechecker::checkNotMoved(const Decl& decl, const VarExpr& expr) {
         WARN_RANGE(expr.location, expr.endLocation, "use of possibly-moved value '" << expr.identifier << "'");
     }
 }
+
