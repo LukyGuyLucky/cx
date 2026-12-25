@@ -1,4 +1,4 @@
-﻿#include "parse.h"
+#include "parse.h"
 #include <forward_list>
 #include <sstream>
 #include <vector>
@@ -1055,10 +1055,15 @@ Expr* Parser::parseMetaExpr() {
         unexpectedToken(currentToken(), {}, "after 'meta(...)'; only '.size', '.align' and '.name' are supported");
     }
     auto name = currentToken().getString();
-    if (name != "size" && name != "align" && name != "name" && name != "kind") {
-        unexpectedToken(currentToken(), {}, "after 'meta(...)'; only '.size', '.align', '.name' and '.kind' are supported");
+    if (name != "size" && name != "align" && name != "name" && name != "kind" && name != "fields") {
+        unexpectedToken(currentToken(), {}, "after 'meta(...)'; only '.size', '.align', '.name', '.kind' and '.fields' are supported");
     }
     consumeToken();
+    if (name == "fields") {
+        auto* sizeofExpr = makeExpr<SizeofExpr>(type, location);
+        sizeofExpr->wantFields = true;
+        return sizeofExpr;
+    }
     if (name == "name") {
         if (!inGenericContext) {
             return makeExpr<StringLiteralExpr>(type.getDisplayName(), location);
@@ -1070,6 +1075,18 @@ Expr* Parser::parseMetaExpr() {
     bool wantAlign = name == "align";
     bool wantKind = name == "kind";
     return makeExpr<SizeofExpr>(type, location, wantAlign, /*wantName=*/false, wantKind);
+}
+
+Stmt* Parser::parseMetaForStmt(Decl* parent) {
+    ASSERT(currentToken() == Token::Meta);
+    auto location = getCurrentLocation();
+    consumeToken();
+    parse(Token::For);
+    auto bindName = parse(Token::Identifier).getString();
+    parse(Token::In);
+    auto* target = parseMetaExpr();
+    auto body = parseBlockOrStmt(parent);
+    return makeAST<MetaForStmt>(bindName, target, std::move(body), location);
 }
 
 /// member-expr ::= expr '.' id
@@ -2115,6 +2132,9 @@ Stmt* Parser::parseStmt(Decl* parent) {
         return parseBreakStmt();
     case Token::Continue:
         return parseContinueStmt();
+    case Token::Meta:
+        if (lookAhead(1) == Token::For) return parseMetaForStmt(parent);
+        return parseExprStmt();
     case Token::Identifier:
         if (currentToken().getString() == "_") {
             consumeToken();

@@ -393,6 +393,9 @@ void IRGenerator::emitStmt(const Stmt& stmt) {
     case StmtKind::CompoundStmt:
         emitCompoundStmt(llvm::cast<CompoundStmt>(stmt));
         break;
+    case StmtKind::MetaForStmt:
+        llvm_unreachable("MetaForStmt should be expanded in typecheck");
+        break;
     }
     endTempScope();
 }

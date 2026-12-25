@@ -216,6 +216,10 @@ static void collectAssignedNames(const Stmt* stmt, llvm::StringSet<>& names) {
         for (auto& bodyStmt : llvm::cast<CompoundStmt>(*stmt).body)
             collectAssignedNames(bodyStmt, names);
         return;
+    case StmtKind::MetaForStmt:
+        for (auto& bodyStmt : llvm::cast<MetaForStmt>(*stmt).body)
+            collectAssignedNames(bodyStmt, names);
+        return;
     }
     llvm_unreachable("all cases handled");
 }
@@ -2245,6 +2249,10 @@ bool Typechecker::typecheckStmt(Stmt*& stmt) {
         case StmtKind::CompoundStmt:
             typecheckCompoundStmt(llvm::cast<CompoundStmt>(*stmt));
             break;
+        case StmtKind::MetaForStmt: {
+            auto* metaFor = llvm::cast<MetaForStmt>(stmt);
+            ERROR_RANGE(metaFor->location, getIdentifierEndLocation(metaFor->location, "meta"), "meta for not implemented");
+        }
         }
     } catch (const CompileError& error) {
         error.report();

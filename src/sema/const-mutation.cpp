@@ -599,6 +599,8 @@ bool stmtMayWrite(Stmt& stmt, RootCtx& ctx, ConstMutationQuery& query) {
         return false;
     case StmtKind::CompoundStmt:
         return llvm::any_of(llvm::cast<CompoundStmt>(stmt).body, [&](Stmt* s) { return stmtMayWrite(*s, ctx, query); });
+    case StmtKind::MetaForStmt:
+        return llvm::any_of(llvm::cast<MetaForStmt>(stmt).body, [&](Stmt* s) { return stmtMayWrite(*s, ctx, query); });
     }
     llvm_unreachable("all cases handled");
 }
@@ -818,6 +820,12 @@ bool collectViewRootsInStmt(Stmt& stmt, const RootCtx& ctx, llvm::SmallPtrSet<co
     case StmtKind::CompoundStmt: {
         bool changed = false;
         for (auto* s : llvm::cast<CompoundStmt>(stmt).body)
+            changed |= collectViewRootsInStmt(*s, ctx, views, storage);
+        return changed;
+    }
+    case StmtKind::MetaForStmt: {
+        bool changed = false;
+        for (auto* s : llvm::cast<MetaForStmt>(stmt).body)
             changed |= collectViewRootsInStmt(*s, ctx, views, storage);
         return changed;
     }

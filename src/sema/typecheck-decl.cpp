@@ -709,6 +709,7 @@ static bool blockCanBreak(llvm::ArrayRef<Stmt*> block) {
         case StmtKind::ExprStmt:
         case StmtKind::DeferStmt:
         case StmtKind::ContinueStmt:
+        case StmtKind::MetaForStmt:
             break; // These contain no statements.
         }
     }
@@ -1448,6 +1449,10 @@ static void collectFieldReads(Stmt& stmt, FieldUseScan& scan) {
         break;
     case StmtKind::CompoundStmt:
         for (auto* s : llvm::cast<CompoundStmt>(&stmt)->body)
+            collectFieldReads(*s, scan);
+        break;
+    case StmtKind::MetaForStmt:
+        for (auto* s : llvm::cast<MetaForStmt>(&stmt)->body)
             collectFieldReads(*s, scan);
         break;
     }

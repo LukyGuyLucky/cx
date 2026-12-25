@@ -21,6 +21,7 @@ enum class StmtKind {
     BreakStmt,
     ContinueStmt,
     CompoundStmt,
+    MetaForStmt,
 };
 
 struct Stmt {
@@ -37,6 +38,7 @@ struct Stmt {
     bool isBreakStmt() const { return kind == StmtKind::BreakStmt; }
     bool isContinueStmt() const { return kind == StmtKind::ContinueStmt; }
     bool isCompoundStmt() const { return kind == StmtKind::CompoundStmt; }
+    bool isMetaForStmt() const { return kind == StmtKind::MetaForStmt; }
     bool isBreakable() const;
     bool isContinuable() const;
     Stmt* instantiate(const llvm::StringMap<GenericArg>& genericArgs) const;
@@ -183,6 +185,17 @@ struct CompoundStmt : Stmt {
     static bool classof(const Stmt* s) { return s->kind == StmtKind::CompoundStmt; }
 
     AstVector<Stmt*> body;
+};
+
+struct MetaForStmt : Stmt {
+    MetaForStmt(llvm::StringRef bindName, Expr* target, AstVector<Stmt*>&& body, Location location)
+    : Stmt(StmtKind::MetaForStmt), bindName(bindName), target(target), body(std::move(body)), location(location) {}
+    static bool classof(const Stmt* s) { return s->kind == StmtKind::MetaForStmt; }
+
+    llvm::StringRef bindName;
+    Expr* target;
+    AstVector<Stmt*> body;
+    Location location;
 };
 
 } // namespace cx

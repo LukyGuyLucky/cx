@@ -127,6 +127,7 @@ private:
     Type parseType();
     SizeofExpr* parseSizeofExpr();
     Expr* parseMetaExpr();
+    Stmt* parseMetaForStmt(Decl* parent);
     MemberExpr* parseMemberExpr(Expr* lhs);
     Expr* parseIndexExprOrIndexAssignmentExpr(Expr* base);
     UnwrapExpr* parseUnwrapExpr(Expr* operand);

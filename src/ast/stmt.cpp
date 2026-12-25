@@ -122,6 +122,12 @@ Stmt* Stmt::instantiateImpl(const llvm::StringMap<GenericArg>& genericArgs) cons
         auto body = ::instantiate(compoundStmt->body, genericArgs);
         return makeAST<CompoundStmt>(std::move(body));
     }
+    case StmtKind::MetaForStmt: {
+        auto* metaFor = llvm::cast<MetaForStmt>(this);
+        auto target = metaFor->target->instantiate(genericArgs);
+        auto body = ::instantiate(metaFor->body, genericArgs);
+        return makeAST<MetaForStmt>(metaFor->bindName, target, std::move(body), metaFor->location);
+    }
     }
     llvm_unreachable("all cases handled");
 }

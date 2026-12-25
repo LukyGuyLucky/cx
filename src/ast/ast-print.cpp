@@ -190,6 +190,10 @@ llvm::raw_ostream& operator<<(llvm::raw_ostream& stream, const Stmt& stmt) {
         stream << "CompoundStmt";
         break;
     }
+    case StmtKind::MetaForStmt: {
+        stream << "MetaForStmt";
+        break;
+    }
     }
 
     return stream;

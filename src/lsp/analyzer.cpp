@@ -670,6 +670,10 @@ template<typename Visitor> void walkStmt(Visitor& visitor, Stmt* stmt) {
         for (auto* child : llvm::cast<CompoundStmt>(stmt)->body)
             visitor.visitStmt(child);
         return;
+    case StmtKind::MetaForStmt:
+        for (auto* child : llvm::cast<MetaForStmt>(stmt)->body)
+            visitor.visitStmt(child);
+        return;
     }
 }
 
