@@ -2176,88 +2176,105 @@ void Typechecker::typecheckCompoundStmt(CompoundStmt& compoundStmt) {
     for (auto& stmt : compoundStmt.body) {
         typecheckStmt(stmt);
     }
-}static void replaceFieldRefs(Expr*& expr, llvm::StringRef bindName, VarDecl* instanceVar, llvm::StringRef fieldName, Location loc) {
+}static void replaceFieldRefs(Expr*& expr, llvm::StringRef bindName, VarDecl* instanceVar, FieldDecl& field, Location loc) {
     if (!expr) return;
     if (auto* member = llvm::dyn_cast<MemberExpr>(expr)) {
         if (auto* base = llvm::dyn_cast<VarExpr>(member->base)) {
             if (base->identifier == bindName) {
+                if (member->member == "type") {
+                    std::string displayName = field.type.getDisplayName();
+                    expr = makeAST<StringLiteralExpr>(displayName, member->location);
+                    return;
+                }
                 if (member->member == "name") {
-                    expr = makeAST<StringLiteralExpr>(fieldName, member->location);
+                    expr = makeAST<StringLiteralExpr>(field.getName(), member->location);
                     return;
                 }
                 if (member->member == "value") {
                     if (!instanceVar) {
                         ERROR_RANGE(member->location, getIdentifierEndLocation(member->location, "value"), "meta(T).fields has no instance; field.value is unavailable");
                     }
-                    expr = makeAST<MemberExpr>(makeAST<VarExpr>(instanceVar->getName(), loc), fieldName, member->location);
+                    expr = makeAST<MemberExpr>(makeAST<VarExpr>(instanceVar->getName(), loc), field.getName(), member->location);
                     return;
                 }
             }
         }
-        replaceFieldRefs(member->base, bindName, instanceVar, fieldName, loc);
+        replaceFieldRefs(member->base, bindName, instanceVar, field, loc);
         return;
     }
     if (auto* ifE = llvm::dyn_cast<IfExpr>(expr)) {
-        replaceFieldRefs(ifE->condition, bindName, instanceVar, fieldName, loc);
-        replaceFieldRefs(ifE->thenExpr, bindName, instanceVar, fieldName, loc);
-        replaceFieldRefs(ifE->elseExpr, bindName, instanceVar, fieldName, loc);
+        replaceFieldRefs(ifE->condition, bindName, instanceVar, field, loc);
+        replaceFieldRefs(ifE->thenExpr, bindName, instanceVar, field, loc);
+        replaceFieldRefs(ifE->elseExpr, bindName, instanceVar, field, loc);
         return;
     }
     if (auto* cast = llvm::dyn_cast<ImplicitCastExpr>(expr)) {
-        replaceFieldRefs(cast->operand, bindName, instanceVar, fieldName, loc);
+        replaceFieldRefs(cast->operand, bindName, instanceVar, field, loc);
         return;
     }
     if (auto* call = llvm::dyn_cast<CallExpr>(expr)) {
-        replaceFieldRefs(call->callee, bindName, instanceVar, fieldName, loc);
-        for (auto& arg : call->args) replaceFieldRefs(arg.value, bindName, instanceVar, fieldName, loc);
+        replaceFieldRefs(call->callee, bindName, instanceVar, field, loc);
+        for (auto& arg : call->args) replaceFieldRefs(arg.value, bindName, instanceVar, field, loc);
+        if (auto* bin = llvm::dyn_cast<BinaryExpr>(expr)) {
+            if (bin->op == Token::Equal || bin->op == Token::NotEqual) {
+                auto* lhs = llvm::dyn_cast<StringLiteralExpr>(bin->args[0].value);
+                auto* rhs = llvm::dyn_cast<StringLiteralExpr>(bin->args[1].value);
+                if (lhs && rhs) {
+                    bool equal = lhs->value == rhs->value;
+                    bool result = (bin->op == Token::Equal) ? equal : !equal;
+                    expr = makeAST<BoolLiteralExpr>(result, bin->location);
+                    return;
+                }
+            }
+        }
         return;
     }
 }
 
-static void replaceFieldRefsInStmt(Stmt* stmt, llvm::StringRef bindName, VarDecl* instanceVar, llvm::StringRef fieldName, Location loc) {
+static void replaceFieldRefsInStmt(Stmt* stmt, llvm::StringRef bindName, VarDecl* instanceVar, FieldDecl& field, Location loc) {
     if (!stmt) return;
     switch (stmt->kind) {
     case StmtKind::ExprStmt: {
         auto* es = llvm::cast<ExprStmt>(stmt);
-        replaceFieldRefs(es->expr, bindName, instanceVar, fieldName, loc);
+        replaceFieldRefs(es->expr, bindName, instanceVar, field, loc);
         break;
     }
     case StmtKind::VarStmt: {
         auto* vs = llvm::cast<VarStmt>(stmt);
         for (auto* decl : vs->decls) {
-            if (decl->initializer) replaceFieldRefs(decl->initializer, bindName, instanceVar, fieldName, loc);
+            if (decl->initializer) replaceFieldRefs(decl->initializer, bindName, instanceVar, field, loc);
         }
         break;
     }
     case StmtKind::ReturnStmt: {
         auto* rs = llvm::cast<ReturnStmt>(stmt);
-        if (rs->value) replaceFieldRefs(rs->value, bindName, instanceVar, fieldName, loc);
+        if (rs->value) replaceFieldRefs(rs->value, bindName, instanceVar, field, loc);
         break;
     }
     case StmtKind::IfStmt: {
         auto* ifs = llvm::cast<IfStmt>(stmt);
-        replaceFieldRefs(ifs->condition, bindName, instanceVar, fieldName, loc);
-        for (auto* s : ifs->thenBody) replaceFieldRefsInStmt(s, bindName, instanceVar, fieldName, loc);
-        for (auto* s : ifs->elseBody) replaceFieldRefsInStmt(s, bindName, instanceVar, fieldName, loc);
+        replaceFieldRefs(ifs->condition, bindName, instanceVar, field, loc);
+        for (auto* s : ifs->thenBody) replaceFieldRefsInStmt(s, bindName, instanceVar, field, loc);
+        for (auto* s : ifs->elseBody) replaceFieldRefsInStmt(s, bindName, instanceVar, field, loc);
         break;
     }
     case StmtKind::CompoundStmt: {
         auto* cs = llvm::cast<CompoundStmt>(stmt);
-        for (auto* s : cs->body) replaceFieldRefsInStmt(s, bindName, instanceVar, fieldName, loc);
+        for (auto* s : cs->body) replaceFieldRefsInStmt(s, bindName, instanceVar, field, loc);
         break;
     }
     case StmtKind::WhileStmt: {
         auto* ws = llvm::cast<WhileStmt>(stmt);
-        replaceFieldRefs(ws->condition, bindName, instanceVar, fieldName, loc);
-        for (auto* s : ws->body) replaceFieldRefsInStmt(s, bindName, instanceVar, fieldName, loc);
+        replaceFieldRefs(ws->condition, bindName, instanceVar, field, loc);
+        for (auto* s : ws->body) replaceFieldRefsInStmt(s, bindName, instanceVar, field, loc);
         break;
     }
     case StmtKind::ForStmt: {
         auto* fs = llvm::cast<ForStmt>(stmt);
-        if (fs->variable) replaceFieldRefsInStmt(fs->variable, bindName, instanceVar, fieldName, loc);
-        replaceFieldRefs(fs->condition, bindName, instanceVar, fieldName, loc);
-        for (auto* inc : fs->increments) replaceFieldRefs(inc, bindName, instanceVar, fieldName, loc);
-        for (auto* s : fs->body) replaceFieldRefsInStmt(s, bindName, instanceVar, fieldName, loc);
+        if (fs->variable) replaceFieldRefsInStmt(fs->variable, bindName, instanceVar, field, loc);
+        replaceFieldRefs(fs->condition, bindName, instanceVar, field, loc);
+        for (auto* inc : fs->increments) replaceFieldRefs(inc, bindName, instanceVar, field, loc);
+        for (auto* s : fs->body) replaceFieldRefsInStmt(s, bindName, instanceVar, field, loc);
         break;
     }
     default:
@@ -2296,7 +2313,7 @@ Stmt* Typechecker::typecheckMetaForStmt(MetaForStmt& stmt) {
     for (auto& field : td->fields) {
         for (Stmt* bodyStmt : stmt.body) {
             Stmt* cloned = bodyStmt->instantiate(llvm::StringMap<GenericArg>{});
-            replaceFieldRefsInStmt(cloned, stmt.bindName, instanceVar, field.getName(), stmt.location);
+            replaceFieldRefsInStmt(cloned, stmt.bindName, instanceVar, field, stmt.location);
             expanded.push_back(cloned);
         }
     }
