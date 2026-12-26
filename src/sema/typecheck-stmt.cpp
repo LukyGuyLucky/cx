@@ -2186,6 +2186,9 @@ void Typechecker::typecheckCompoundStmt(CompoundStmt& compoundStmt) {
                     return;
                 }
                 if (member->member == "value") {
+                    if (!instanceVar) {
+                        ERROR_RANGE(member->location, getIdentifierEndLocation(member->location, "value"), "meta(T).fields has no instance; field.value is unavailable");
+                    }
                     expr = makeAST<MemberExpr>(makeAST<VarExpr>(instanceVar->getName(), loc), fieldName, member->location);
                     return;
                 }
@@ -2275,14 +2278,19 @@ Stmt* Typechecker::typecheckMetaForStmt(MetaForStmt& stmt) {
         ERROR_RANGE(stmt.location, getIdentifierEndLocation(stmt.location, "meta"), "meta for must iterate a variable instance");
     }
     Decl* decl = tryFindDecl(basicType->name, sizeofExpr->operandType.location);
-    auto* instanceVar = llvm::dyn_cast_or_null<VarDecl>(decl);
-    if (!instanceVar) {
-        ERROR_RANGE(stmt.location, getIdentifierEndLocation(stmt.location, "meta"), "meta for must iterate a variable instance, not a type");
-    }
-    Type instanceType = resolveTypeAliases(instanceVar->type, AccessLevel::None);
-    TypeDecl* td = instanceType.getDecl();
-    if (!td) {
-        ERROR_RANGE(stmt.location, getIdentifierEndLocation(stmt.location, "meta"), "meta for target type has no fields");
+    VarDecl* instanceVar = nullptr;
+    TypeDecl* td = nullptr;
+    if (auto* var = llvm::dyn_cast_or_null<VarDecl>(decl)) {
+        instanceVar = var;
+        Type instanceType = resolveTypeAliases(instanceVar->type, AccessLevel::None);
+        td = instanceType.getDecl();
+        if (!td) {
+            ERROR_RANGE(stmt.location, getIdentifierEndLocation(stmt.location, "meta"), "meta for target type has no fields");
+        }
+    } else if (auto* typeDecl = llvm::dyn_cast_or_null<TypeDecl>(decl)) {
+        td = typeDecl;
+    } else {
+        ERROR_RANGE(stmt.location, getIdentifierEndLocation(stmt.location, "meta"), "meta for must iterate an instance or a type");
     }
     AstVector<Stmt*> expanded;
     for (auto& field : td->fields) {
