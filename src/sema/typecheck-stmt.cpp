@@ -2176,7 +2176,126 @@ void Typechecker::typecheckCompoundStmt(CompoundStmt& compoundStmt) {
     for (auto& stmt : compoundStmt.body) {
         typecheckStmt(stmt);
     }
+}static void replaceFieldRefs(Expr*& expr, llvm::StringRef bindName, VarDecl* instanceVar, llvm::StringRef fieldName, Location loc) {
+    if (!expr) return;
+    if (auto* member = llvm::dyn_cast<MemberExpr>(expr)) {
+        if (auto* base = llvm::dyn_cast<VarExpr>(member->base)) {
+            if (base->identifier == bindName) {
+                if (member->member == "name") {
+                    expr = makeAST<StringLiteralExpr>(fieldName, member->location);
+                    return;
+                }
+                if (member->member == "value") {
+                    expr = makeAST<MemberExpr>(makeAST<VarExpr>(instanceVar->getName(), loc), fieldName, member->location);
+                    return;
+                }
+            }
+        }
+        replaceFieldRefs(member->base, bindName, instanceVar, fieldName, loc);
+        return;
+    }
+    if (auto* ifE = llvm::dyn_cast<IfExpr>(expr)) {
+        replaceFieldRefs(ifE->condition, bindName, instanceVar, fieldName, loc);
+        replaceFieldRefs(ifE->thenExpr, bindName, instanceVar, fieldName, loc);
+        replaceFieldRefs(ifE->elseExpr, bindName, instanceVar, fieldName, loc);
+        return;
+    }
+    if (auto* cast = llvm::dyn_cast<ImplicitCastExpr>(expr)) {
+        replaceFieldRefs(cast->operand, bindName, instanceVar, fieldName, loc);
+        return;
+    }
+    if (auto* call = llvm::dyn_cast<CallExpr>(expr)) {
+        replaceFieldRefs(call->callee, bindName, instanceVar, fieldName, loc);
+        for (auto& arg : call->args) replaceFieldRefs(arg.value, bindName, instanceVar, fieldName, loc);
+        return;
+    }
 }
+
+static void replaceFieldRefsInStmt(Stmt* stmt, llvm::StringRef bindName, VarDecl* instanceVar, llvm::StringRef fieldName, Location loc) {
+    if (!stmt) return;
+    switch (stmt->kind) {
+    case StmtKind::ExprStmt: {
+        auto* es = llvm::cast<ExprStmt>(stmt);
+        replaceFieldRefs(es->expr, bindName, instanceVar, fieldName, loc);
+        break;
+    }
+    case StmtKind::VarStmt: {
+        auto* vs = llvm::cast<VarStmt>(stmt);
+        for (auto* decl : vs->decls) {
+            if (decl->initializer) replaceFieldRefs(decl->initializer, bindName, instanceVar, fieldName, loc);
+        }
+        break;
+    }
+    case StmtKind::ReturnStmt: {
+        auto* rs = llvm::cast<ReturnStmt>(stmt);
+        if (rs->value) replaceFieldRefs(rs->value, bindName, instanceVar, fieldName, loc);
+        break;
+    }
+    case StmtKind::IfStmt: {
+        auto* ifs = llvm::cast<IfStmt>(stmt);
+        replaceFieldRefs(ifs->condition, bindName, instanceVar, fieldName, loc);
+        for (auto* s : ifs->thenBody) replaceFieldRefsInStmt(s, bindName, instanceVar, fieldName, loc);
+        for (auto* s : ifs->elseBody) replaceFieldRefsInStmt(s, bindName, instanceVar, fieldName, loc);
+        break;
+    }
+    case StmtKind::CompoundStmt: {
+        auto* cs = llvm::cast<CompoundStmt>(stmt);
+        for (auto* s : cs->body) replaceFieldRefsInStmt(s, bindName, instanceVar, fieldName, loc);
+        break;
+    }
+    case StmtKind::WhileStmt: {
+        auto* ws = llvm::cast<WhileStmt>(stmt);
+        replaceFieldRefs(ws->condition, bindName, instanceVar, fieldName, loc);
+        for (auto* s : ws->body) replaceFieldRefsInStmt(s, bindName, instanceVar, fieldName, loc);
+        break;
+    }
+    case StmtKind::ForStmt: {
+        auto* fs = llvm::cast<ForStmt>(stmt);
+        if (fs->variable) replaceFieldRefsInStmt(fs->variable, bindName, instanceVar, fieldName, loc);
+        replaceFieldRefs(fs->condition, bindName, instanceVar, fieldName, loc);
+        for (auto* inc : fs->increments) replaceFieldRefs(inc, bindName, instanceVar, fieldName, loc);
+        for (auto* s : fs->body) replaceFieldRefsInStmt(s, bindName, instanceVar, fieldName, loc);
+        break;
+    }
+    default:
+        break;
+    }
+}
+
+Stmt* Typechecker::typecheckMetaForStmt(MetaForStmt& stmt) {
+    auto* sizeofExpr = llvm::dyn_cast<SizeofExpr>(stmt.target);
+    if (!sizeofExpr || !sizeofExpr->wantFields) {
+        ERROR_RANGE(stmt.location, getIdentifierEndLocation(stmt.location, "meta"), "meta for must iterate 'meta(<instance>).fields'");
+    }
+    if (!sizeofExpr->operandType.isBasicType() || sizeofExpr->operandType.isBuiltinType()) {
+        ERROR_RANGE(stmt.location, getIdentifierEndLocation(stmt.location, "meta"), "meta for must iterate a variable instance");
+    }
+    auto* basicType = llvm::cast<BasicType>(sizeofExpr->operandType.typeBase);
+    if (!basicType->genericArgs.empty()) {
+        ERROR_RANGE(stmt.location, getIdentifierEndLocation(stmt.location, "meta"), "meta for must iterate a variable instance");
+    }
+    Decl* decl = tryFindDecl(basicType->name, sizeofExpr->operandType.location);
+    auto* instanceVar = llvm::dyn_cast_or_null<VarDecl>(decl);
+    if (!instanceVar) {
+        ERROR_RANGE(stmt.location, getIdentifierEndLocation(stmt.location, "meta"), "meta for must iterate a variable instance, not a type");
+    }
+    Type instanceType = resolveTypeAliases(instanceVar->type, AccessLevel::None);
+    TypeDecl* td = instanceType.getDecl();
+    if (!td) {
+        ERROR_RANGE(stmt.location, getIdentifierEndLocation(stmt.location, "meta"), "meta for target type has no fields");
+    }
+    AstVector<Stmt*> expanded;
+    for (auto& field : td->fields) {
+        for (Stmt* bodyStmt : stmt.body) {
+            Stmt* cloned = bodyStmt->instantiate(llvm::StringMap<GenericArg>{});
+            replaceFieldRefsInStmt(cloned, stmt.bindName, instanceVar, field.getName(), stmt.location);
+            expanded.push_back(cloned);
+        }
+    }
+    return makeAST<CompoundStmt>(std::move(expanded));
+}
+
+
 
 bool Typechecker::typecheckStmt(Stmt*& stmt) {
     try {
@@ -2251,7 +2370,9 @@ bool Typechecker::typecheckStmt(Stmt*& stmt) {
             break;
         case StmtKind::MetaForStmt: {
             auto* metaFor = llvm::cast<MetaForStmt>(stmt);
-            ERROR_RANGE(metaFor->location, getIdentifierEndLocation(metaFor->location, "meta"), "meta for not implemented");
+            stmt = typecheckMetaForStmt(*metaFor);
+            typecheckStmt(stmt);
+            break;
         }
         }
     } catch (const CompileError& error) {

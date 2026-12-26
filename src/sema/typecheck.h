@@ -1,4 +1,4 @@
-﻿#pragma once
+#pragma once
 
 #include <functional>
 #include <map>
@@ -153,6 +153,7 @@ struct Typechecker {
     void setDeclContext(Decl& decl);
 
     bool typecheckStmt(Stmt*& stmt);
+    Stmt* typecheckMetaForStmt(MetaForStmt& stmt);
     void typecheckCompoundStmt(CompoundStmt& stmt);
     void typecheckReturnStmt(ReturnStmt& stmt);
     void typecheckVarStmt(VarStmt& stmt);
