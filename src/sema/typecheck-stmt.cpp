@@ -2263,6 +2263,20 @@ static void replaceFieldRefsInStmt(Stmt* stmt, llvm::StringRef bindName, VarDecl
         for (auto* s : cs->body) replaceFieldRefsInStmt(s, bindName, instanceVar, field, loc);
         break;
     }
+    case StmtKind::MetaForStmt: {
+        auto* nested = llvm::cast<MetaForStmt>(stmt);
+        if (auto* sizeofExpr = llvm::dyn_cast<SizeofExpr>(nested->target)) {
+            if (sizeofExpr->operandType.isBasicType() && !sizeofExpr->operandType.isBuiltinType()) {
+                auto* bt = llvm::cast<BasicType>(sizeofExpr->operandType.typeBase);
+                if (bt->name == "field.value") {
+                    std::string typeName = field.type.getDisplayName();
+                    sizeofExpr->operandType = BasicType::get(typeName, {}, sizeofExpr->operandType.location, sizeofExpr->operandType.endLocation);
+                }
+            }
+        }
+        for (auto* s : nested->body) replaceFieldRefsInStmt(s, bindName, instanceVar, field, loc);
+        break;
+    }
     case StmtKind::WhileStmt: {
         auto* ws = llvm::cast<WhileStmt>(stmt);
         replaceFieldRefs(ws->condition, bindName, instanceVar, field, loc);
