@@ -2254,8 +2254,18 @@ static void replaceFieldRefsInStmt(Stmt* stmt, llvm::StringRef bindName, Variabl
     case StmtKind::IfStmt: {
         auto* ifs = llvm::cast<IfStmt>(stmt);
         replaceFieldRefs(ifs->condition, bindName, instanceVar, field, loc);
-        for (auto* s : ifs->thenBody) replaceFieldRefsInStmt(s, bindName, instanceVar, field, loc);
-        for (auto* s : ifs->elseBody) replaceFieldRefsInStmt(s, bindName, instanceVar, field, loc);
+        if (auto* boolLit = llvm::dyn_cast<BoolLiteralExpr>(ifs->condition)) {
+            if (boolLit->value) {
+                for (auto* s : ifs->thenBody) replaceFieldRefsInStmt(s, bindName, instanceVar, field, loc);
+                ifs->elseBody.clear();
+            } else {
+                for (auto* s : ifs->elseBody) replaceFieldRefsInStmt(s, bindName, instanceVar, field, loc);
+                ifs->thenBody.clear();
+            }
+        } else {
+            for (auto* s : ifs->thenBody) replaceFieldRefsInStmt(s, bindName, instanceVar, field, loc);
+            for (auto* s : ifs->elseBody) replaceFieldRefsInStmt(s, bindName, instanceVar, field, loc);
+        }
         break;
     }
     case StmtKind::CompoundStmt: {
