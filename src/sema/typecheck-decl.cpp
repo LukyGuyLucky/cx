@@ -2465,6 +2465,10 @@ void Typechecker::typecheckVarDecl(VarDecl& decl) {
             // treat it as an extern reference), so this never links.
             ERROR_RANGE(decl.getLocation(), getIdentifierEndLocation(decl), "global '" << decl.getName() << "' must have an initializer");
         }
+        if (!decl.isGlobal() && !decl.isImplicitlyBound && declaredType.needsDestruction()) {
+            ERROR_RANGE(decl.getLocation(), getIdentifierEndLocation(decl),
+                        "variable '" << decl.getName() << "' of type '" << declaredType << "' has a destructor and must be initialized");
+        }
         return;
     }
     if (!decl.isGlobal()) {
