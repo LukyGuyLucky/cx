@@ -2178,6 +2178,14 @@ void Typechecker::typecheckCompoundStmt(CompoundStmt& compoundStmt) {
     }
 }static void replaceFieldRefs(Expr*& expr, llvm::StringRef bindName, VariableDecl* instanceVar, VariableDecl& field, Location loc) {
     if (!expr) return;
+    if (auto* var = llvm::dyn_cast<VarExpr>(expr)) {
+        if (var->identifier == bindName && llvm::isa<EnumCase>(&field)) {
+            auto* enumDecl = llvm::cast<EnumCase>(&field)->getEnumDecl();
+            expr = makeAST<MemberExpr>(makeAST<VarExpr>(enumDecl->getName(), loc), field.getName(), var->location);
+        }
+        return;
+    }
+    if (!expr) return;
     if (auto* member = llvm::dyn_cast<MemberExpr>(expr)) {
         if (auto* base = llvm::dyn_cast<VarExpr>(member->base)) {
             if (base->identifier == bindName) {
@@ -2193,7 +2201,7 @@ void Typechecker::typecheckCompoundStmt(CompoundStmt& compoundStmt) {
                 }
                 if (member->member == "value") {
                     if (!instanceVar) {
-                        ERROR_RANGE(member->location, getIdentifierEndLocation(member->location, "value"), "meta(T).fields has no instance; field.value is unavailable");
+                        ERROR_RANGE(member->location, getIdentifierEndLocation(member->location, "value"), "meta(T).fields/cases has no instance; value is unavailable");
                     }
                     expr = makeAST<MemberExpr>(makeAST<VarExpr>(instanceVar->getName(), loc), field.getName(), member->location);
                     return;
