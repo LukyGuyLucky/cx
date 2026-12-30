@@ -700,6 +700,7 @@ Expr* Expr::instantiateImpl(const llvm::StringMap<GenericArg>& genericArgs) cons
         }
         auto* newExpr = makeAST<SizeofExpr>(type, sizeofExpr->location, sizeofExpr->wantAlign, /*wantName=*/false, sizeofExpr->wantKind);
         newExpr->wantFields = sizeofExpr->wantFields;
+        newExpr->wantCases = sizeofExpr->wantCases;
         newExpr->endLocation = sizeofExpr->endLocation;
         return newExpr;
     }

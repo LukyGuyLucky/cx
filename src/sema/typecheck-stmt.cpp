@@ -2176,13 +2176,14 @@ void Typechecker::typecheckCompoundStmt(CompoundStmt& compoundStmt) {
     for (auto& stmt : compoundStmt.body) {
         typecheckStmt(stmt);
     }
-}static void replaceFieldRefs(Expr*& expr, llvm::StringRef bindName, VariableDecl* instanceVar, FieldDecl& field, Location loc) {
+}static void replaceFieldRefs(Expr*& expr, llvm::StringRef bindName, VariableDecl* instanceVar, VariableDecl& field, Location loc) {
     if (!expr) return;
     if (auto* member = llvm::dyn_cast<MemberExpr>(expr)) {
         if (auto* base = llvm::dyn_cast<VarExpr>(member->base)) {
             if (base->identifier == bindName) {
                 if (member->member == "type") {
-                    std::string displayName = field.type.getDisplayName();
+                    Type t = llvm::isa<EnumCase>(&field) ? llvm::cast<EnumCase>(&field)->associatedType : field.type;
+                    std::string displayName = t ? t.getDisplayName() : std::string("");
                     expr = makeAST<StringLiteralExpr>(displayName, member->location);
                     return;
                 }
@@ -2231,7 +2232,7 @@ void Typechecker::typecheckCompoundStmt(CompoundStmt& compoundStmt) {
     }
 }
 
-static void replaceFieldRefsInStmt(Stmt* stmt, llvm::StringRef bindName, VariableDecl* instanceVar, FieldDecl& field, Location loc) {
+static void replaceFieldRefsInStmt(Stmt* stmt, llvm::StringRef bindName, VariableDecl* instanceVar, VariableDecl& field, Location loc) {
     if (!stmt) return;
     switch (stmt->kind) {
     case StmtKind::ExprStmt: {
@@ -2308,8 +2309,8 @@ static void replaceFieldRefsInStmt(Stmt* stmt, llvm::StringRef bindName, Variabl
 
 Stmt* Typechecker::typecheckMetaForStmt(MetaForStmt& stmt) {
     auto* sizeofExpr = llvm::dyn_cast<SizeofExpr>(stmt.target);
-    if (!sizeofExpr || !sizeofExpr->wantFields) {
-        ERROR_RANGE(stmt.location, getIdentifierEndLocation(stmt.location, "meta"), "meta for must iterate 'meta(<instance>).fields'");
+    if (!sizeofExpr || (!sizeofExpr->wantFields && !sizeofExpr->wantCases)) {
+        ERROR_RANGE(stmt.location, getIdentifierEndLocation(stmt.location, "meta"), "meta for must iterate 'meta(<...>).fields' or 'meta(<...>).cases'");
     }
     if (!sizeofExpr->operandType.isBasicType() || sizeofExpr->operandType.isBuiltinType()) {
         ERROR_RANGE(stmt.location, getIdentifierEndLocation(stmt.location, "meta"), "meta for must iterate a variable instance");
@@ -2334,7 +2335,21 @@ Stmt* Typechecker::typecheckMetaForStmt(MetaForStmt& stmt) {
         ERROR_RANGE(stmt.location, getIdentifierEndLocation(stmt.location, "meta"), "meta for must iterate an instance or a type");
     }
     AstVector<Stmt*> expanded;
-    for (auto& field : td->fields) {
+    if (sizeofExpr->wantCases) {
+        auto* enumDecl = llvm::dyn_cast<EnumDecl>(td);
+        if (!enumDecl) {
+            ERROR_RANGE(stmt.location, getIdentifierEndLocation(stmt.location, "meta"), "meta for ... in meta(...).cases requires an enum");
+        }
+        for (auto& c : enumDecl->cases) {
+            for (Stmt* bodyStmt : stmt.body) {
+                Stmt* cloned = bodyStmt->instantiate(llvm::StringMap<GenericArg>{});
+                replaceFieldRefsInStmt(cloned, stmt.bindName, instanceVar, c, stmt.location);
+                expanded.push_back(cloned);
+            }
+        }
+        return makeAST<CompoundStmt>(std::move(expanded));
+    }
+        for (auto& field : td->fields) {
         for (Stmt* bodyStmt : stmt.body) {
             Stmt* cloned = bodyStmt->instantiate(llvm::StringMap<GenericArg>{});
             replaceFieldRefsInStmt(cloned, stmt.bindName, instanceVar, field, stmt.location);

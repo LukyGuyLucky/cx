@@ -353,6 +353,7 @@ struct SizeofExpr : Expr {
     /// Set for meta(T).kind: resolved type-category number, filled by sema.
     bool wantKind = false;
     bool wantFields = false;
+    bool wantCases = false;
     int kindValue = 0;
     /// Generic parameter names visible where this node was parsed. Used to tell
     /// whether meta(T).name is fully concrete; empty outside generic bodies.

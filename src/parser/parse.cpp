@@ -1055,13 +1055,18 @@ Expr* Parser::parseMetaExpr() {
         unexpectedToken(currentToken(), {}, "after 'meta(...)'; only '.size', '.align' and '.name' are supported");
     }
     auto name = currentToken().getString();
-    if (name != "size" && name != "align" && name != "name" && name != "kind" && name != "fields") {
-        unexpectedToken(currentToken(), {}, "after 'meta(...)'; only '.size', '.align', '.name', '.kind' and '.fields' are supported");
+    if (name != "size" && name != "align" && name != "name" && name != "kind" && name != "fields" && name != "cases") {
+        unexpectedToken(currentToken(), {}, "after 'meta(...)'; only '.size', '.align', '.name', '.kind', '.fields' and '.cases' are supported");
     }
     consumeToken();
     if (name == "fields") {
         auto* sizeofExpr = makeExpr<SizeofExpr>(type, location);
         sizeofExpr->wantFields = true;
+        return sizeofExpr;
+    }
+    if (name == "cases") {
+        auto* sizeofExpr = makeExpr<SizeofExpr>(type, location);
+        sizeofExpr->wantCases = true;
         return sizeofExpr;
     }
     if (name == "name") {
